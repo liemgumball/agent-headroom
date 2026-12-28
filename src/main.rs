@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -62,8 +62,12 @@ fn show_status() -> Result<(), String> {
     let socket = hook::socket_path().ok_or("XDG_RUNTIME_DIR is not set")?;
     let answer = hook::request(&socket, &json!({"op": "status"}))
         .map_err(|e| format!("headroom is not running: {e}"))?;
-    println!("{}", status::render(&answer, &read_events()));
+    println!("{}", status::render(&answer, &read_events(), use_color()));
     Ok(())
+}
+
+fn use_color() -> bool {
+    io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
 }
 
 /// The older half of the log first, if there is one.
@@ -74,7 +78,7 @@ fn read_events() -> String {
 }
 
 fn show_log() {
-    let lines = status::log(&read_events(), EVENTS_SHOWN);
+    let lines = status::log(&read_events(), EVENTS_SHOWN, use_color());
     let text = if lines.is_empty() {
         "no events yet".to_string()
     } else {

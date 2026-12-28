@@ -10,6 +10,30 @@ use crate::daemon::load_config;
 
 const EVENTS_SHOWN: usize = 10;
 
+const BOLD: &str = "1";
+const RED: &str = "31";
+const GREEN: &str = "32";
+const YELLOW: &str = "33";
+const GREY: &str = "90";
+
+fn paint(text: &str, code: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn event_color(event: &Value) -> &'static str {
+    match event["event"].as_str().unwrap_or("") {
+        _ if event["error"].is_string() => RED,
+        "refused" | "stop" | "kill" | "oom_kill" | "claude_ended" => RED,
+        "hold" | "pause" | "release" => YELLOW,
+        "resume" => GREEN,
+        _ => GREY,
+    }
+}
+
 fn gb(mb: &Value) -> String {
     format!("{:.1}", mb.as_f64().unwrap_or(0.0) / 1024.0)
 }
@@ -88,7 +112,7 @@ fn describe(event: &Value) -> (String, String) {
 }
 
 /// The last events in plain words, with a heading for each day.
-pub fn log(events: &str, max: usize) -> Vec<String> {
+pub fn log(events: &str, max: usize, color: bool) -> Vec<String> {
     let mut events: Vec<Value> = events
         .lines()
         .rev()
@@ -124,24 +148,37 @@ pub fn log(events: &str, max: usize) -> Vec<String> {
             .and_then(|t| t.split_once('|'))
             .unwrap_or(("", "?"));
         if day != last_day {
-            out.push(day.to_string());
+            out.push(paint(day, BOLD, color));
             last_day = day;
         }
-        let line = format!("  {clock}  {what:what_width$}  {job:job_width$}  {details}");
+        let what = paint(
+            &format!("{what:what_width$}"),
+            event_color(&events[i]),
+            color,
+        );
+        let line = format!("  {clock}  {what}  {job:job_width$}  {details}");
         out.push(line.trim_end().to_string());
     }
     out
 }
 
 /// The text of `headroom status`. `events` is the content of the event log.
-pub fn render(status: &Value, events: &str) -> String {
+pub fn render(status: &Value, events: &str, color: bool) -> String {
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
     let mut out = Vec::new();
     if status["dry_run"] == true {
-        out.push("DRY RUN: nothing is capped, paused or stopped".to_string());
+        out.push(paint(
+            "DRY RUN: nothing is capped, paused or stopped",
+            YELLOW,
+            color,
+        ));
     }
     if let Some(error) = status["config_error"].as_str() {
-        out.push(format!("invalid config file, not used: {error}"));
+        out.push(paint(
+            &format!("invalid config file, not used: {error}"),
+            RED,
+            color,
+        ));
     }
     let machine = &status["machine"];
     let value = |value: &Value, unit: &str| {
@@ -149,9 +186,15 @@ pub fn render(status: &Value, events: &str) -> String {
             .as_f64()
             .map_or_else(|| "unknown".to_string(), |v| format!("{v:.0}{unit}"))
     };
+    let state = text(&status["state"]);
+    let state_color = match state.as_str() {
+        "Normal" => GREEN,
+        "Hold" => YELLOW,
+        _ => RED,
+    };
     out.push(format!(
         "state: {} (profile {})",
-        text(&status["state"]),
+        paint(&state, state_color, color),
         text(&status["profile"])
     ));
     out.push(format!(
@@ -164,13 +207,13 @@ pub fn render(status: &Value, events: &str) -> String {
         out.push(format!("skipped rule: {}", text(rule)));
     }
 
-    out.push("\njobs:".to_string());
+    out.push(paint("\njobs:", BOLD, color));
     let jobs = status["jobs"].as_array().map_or(&[][..], Vec::as_slice);
     for job in jobs {
         let state = if job["frozen"] == true {
-            "paused"
+            paint("paused", YELLOW, color)
         } else {
-            "running"
+            "running".to_string()
         };
         out.push(format!(
             "  {}  {}  {} of {} GB  {state}",
@@ -184,8 +227,8 @@ pub fn render(status: &Value, events: &str) -> String {
         out.push("  none".to_string());
     }
 
-    out.push("\nlast events:".to_string());
-    out.extend(log(events, EVENTS_SHOWN));
+    out.push(paint("\nlast events:", BOLD, color));
+    out.extend(log(events, EVENTS_SHOWN, color));
     out.join("\n")
 }
 
@@ -278,16 +321,16 @@ mod tests {
 
     #[test]
     fn status_shows_dry_run_first() {
-        let text = render(&status(true), "");
+        let text = render(&status(true), "", false);
         assert!(text.starts_with("DRY RUN: nothing is capped, paused or stopped\n"));
-        assert!(!render(&status(false), "").contains("DRY RUN"));
+        assert!(!render(&status(false), "", false).contains("DRY RUN"));
     }
 
     #[test]
     fn status_shows_machine_jobs_and_events() {
         let events = "{\"time\":880,\"event\":\"cap\",\"job\":\"java x\"}\nbroken\n\
                       {\"time\":940,\"event\":\"hold\",\"job\":\"tsc -p\",\"reason\":\"low\"}\n";
-        let text = render(&status(false), events);
+        let text = render(&status(false), events, false);
         for part in [
             "Hold",
             "5.0 GB",
@@ -316,7 +359,7 @@ mod tests {
             json!({"time": 7, "event": "brand_new", "job": "x"}),
         ];
         let text = events.map(|e| e.to_string()).join("\n");
-        let lines = log(&text, 100);
+        let lines = log(&text, 100, false);
         let words: Vec<String> = lines[1..]
             .iter()
             .map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>().join(" "))
@@ -333,7 +376,11 @@ mod tests {
                 "brand_new x",
             ]
         );
-        assert_eq!(log(&text, 2).len(), 3, "one day and the last two events");
+        assert_eq!(
+            log(&text, 2, false).len(),
+            3,
+            "one day and the last two events"
+        );
     }
 
     #[test]
@@ -341,18 +388,48 @@ mod tests {
         let day = 86_400;
         let events = [day * 10, day * 10 + 60, day * 12]
             .map(|t| json!({"time": t, "event": "config_changed"}).to_string());
-        let lines = log(&events.join("\n"), 100);
+        let lines = log(&events.join("\n"), 100, false);
         assert_eq!(lines.iter().filter(|l| l.ends_with("Jan 1970")).count(), 2);
         let clock = lines[1].split_whitespace().next().unwrap();
         assert_eq!((clock.len(), clock.matches(':').count()), (8, 2), "{clock}");
-        assert!(log("", 10).is_empty());
+        assert!(log("", 10, false).is_empty());
+    }
+
+    #[test]
+    fn colors_mark_problems_and_keep_the_text() {
+        let events = ["cap", "hold", "stop", "resume"]
+            .map(|e| json!({"time": 1, "event": e, "job": "x"}).to_string())
+            .join("\n");
+        let colored = log(&events, 10, true);
+        let codes = ["\x1b[1m", "\x1b[90m", "\x1b[33m", "\x1b[31m", "\x1b[32m"];
+        for (line, code) in colored.iter().zip(codes) {
+            assert!(line.contains(code), "{code:?} not in {line:?}");
+        }
+        let plain = |text: &str| {
+            let parts = text.split("\x1b[").enumerate();
+            let parts = parts.map(|(i, p)| {
+                if i == 0 {
+                    p
+                } else {
+                    p.split_once('m').unwrap().1
+                }
+            });
+            parts.collect::<String>()
+        };
+        assert_eq!(
+            plain(&colored.join("\n")),
+            log(&events, 10, false).join("\n")
+        );
+        let text = render(&status(true), &events, true);
+        assert!(text.contains("\x1b[33mHold\x1b[0m"), "{text:?}");
+        assert_eq!(plain(&text), render(&status(true), &events, false));
     }
 
     #[test]
     fn status_lists_skipped_rules_and_config_error() {
         let mut value = status(false);
         value["config_error"] = "unknown profile".into();
-        let text = render(&value, "");
+        let text = render(&value, "", false);
         assert!(text.contains("skipped rule: hold: no CPU temperature"));
         assert!(text.contains("invalid config file, not used: unknown profile"));
     }
