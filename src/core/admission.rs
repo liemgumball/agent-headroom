@@ -46,8 +46,14 @@ impl Admissions {
                 .saturating_sub(self.reserved_mb(jobs) + verdict.expected_mb),
             ..*reading
         };
+        // Swap often stays full long after memory is free again, so swap rules only
+        // count for the state of the machine now, not for the forecast.
         let hits = |rules: &StateRules| {
-            rules.enabled && rules.when.iter().any(|w| when_matches(w, &forecast))
+            rules.enabled
+                && rules
+                    .when
+                    .iter()
+                    .any(|w| w.swap_over_percent.is_none() && when_matches(w, &forecast))
         };
         let fits = !hits(&states.pause) && !hits(&states.stop);
         let highest_ok = if verdict.class == Class::Heavy {
@@ -62,10 +68,18 @@ impl Admissions {
         let too_hot = states.hold.when.iter().any(|w| {
             w.temp_over_c.is_some() && w.available_below_mb.is_none() && when_matches(w, reading)
         });
+        let swap = [&states.hold, &states.pause]
+            .iter()
+            .filter(|rules| rules.enabled)
+            .flat_map(|rules| &rules.when)
+            .any(|w| w.swap_over_percent.is_some() && when_matches(w, reading))
+            .then_some(reading.swap_used_percent)
+            .flatten()
+            .map_or_else(String::new, |used| format!(" and swap is {used:.0}% full"));
         let reason = match reading.temp_c {
             Some(temp) if fits && too_hot => format!("CPU is at {temp:.0}°C. Retry later."),
             _ => format!(
-                "{:.1} GB free, this job needs about {:.1} GB. Stop a dev server or retry later.",
+                "{:.1} GB free{swap}, this job needs about {:.1} GB. Stop a dev server or retry later.",
                 reading.available_mb as f64 / 1024.0,
                 verdict.expected_mb as f64 / 1024.0
             ),
@@ -214,5 +228,34 @@ mod tests {
         let mut a = Admissions::default();
         ask(&mut a, 5, GRADLE, 15, State::Normal, &[]);
         assert_ne!(ask(&mut a, 4, GRADLE, 15, State::Normal, &[]), Answer::Run);
+    }
+
+    fn with_full_swap(gb: f64, state: State) -> Answer {
+        let cfg = Config::default();
+        let reading = Reading {
+            available_mb: (gb * 1024.0) as u64,
+            swap_used_percent: Some(88.0),
+            temp_c: Some(60.0),
+        };
+        let verdict = classify_command(&cfg, GRADLE);
+        Admissions::default().ask(0, &verdict, &reading, state, &cfg.states, &[])
+    }
+
+    #[test]
+    fn full_swap_does_not_raise_the_forecast_limit() {
+        assert_eq!(with_full_swap(12.4, State::Normal), Answer::Run);
+        assert_eq!(with_full_swap(10.0, State::Normal), Answer::Run);
+        assert_ne!(with_full_swap(9.9, State::Normal), Answer::Run);
+    }
+
+    #[test]
+    fn reason_names_full_swap() {
+        let Answer::Wait { reason } = with_full_swap(9.9, State::Hold) else {
+            panic!("expected wait");
+        };
+        assert_eq!(
+            reason,
+            "9.9 GB free and swap is 88% full, this job needs about 6.0 GB. Stop a dev server or retry later."
+        );
     }
 }
