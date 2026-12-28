@@ -49,7 +49,7 @@ Then set `dry_run = false` in the config and restart the service.
 `~/.config/headroom/config.toml`. All settings are optional. Restart the service after a change: `systemctl --user restart headroom`.
 
 ```toml
-dry_run = false
+dry_run = true         # false turns headroom on
 profile = "balanced"   # relaxed, balanced or strict
 total_cap_gb = 20      # all jobs together
 

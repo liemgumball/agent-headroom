@@ -21,6 +21,8 @@ use crate::linux::proc::{Machine, ProcTable};
 use crate::linux::systemd::{ScopeInfo, Systemd, scope_name};
 
 const TICK: Duration = Duration::from_secs(2);
+/// An older reading says nothing about the machine now, so commands run.
+const READING_VALID_S: u64 = 10;
 const MAX_REQUEST: u64 = 4 << 20;
 
 pub struct Settings {
@@ -67,6 +69,7 @@ struct Shared {
     cfg: Config,
     config_error: Option<String>,
     reading: Option<Reading>,
+    reading_at_s: u64,
     state: State,
     jobs: HashMap<String, Tracked>,
     admissions: Admissions,
@@ -83,6 +86,7 @@ impl Shared {
             cfg,
             config_error,
             reading: None,
+            reading_at_s: 0,
             state: State::Normal,
             jobs: HashMap::new(),
             admissions: Admissions::default(),
@@ -122,6 +126,9 @@ impl Shared {
         let (Some(command), Some(reading)) = (request["command"].as_str(), self.reading) else {
             return run;
         };
+        if now_s.saturating_sub(self.reading_at_s) > READING_VALID_S {
+            return run;
+        }
         let jobs: Vec<JobUse> = self
             .jobs
             .values()
@@ -244,7 +251,7 @@ impl Daemon {
             .filter(|p| is_claude(p))
             .map(|p| p.cgroup.clone())
             .collect();
-        let (cfg, with_claude) = {
+        let cfg = {
             let mut shared = lock(&self.shared);
             // logged before the new reading is stored, to show the state before the end
             for cgroup in self.claude_groups.difference(&groups) {
@@ -252,22 +259,11 @@ impl Daemon {
                 shared.event("claude_ended", json!({"group": group}));
             }
             shared.reading = Some(reading);
+            shared.reading_at_s = now_s;
             shared.state = self.tracker.tick(now_s, &shared.cfg.states, &reading);
-            let mut with_claude = scopes_with_claude(&procs);
-            with_claude.retain(|s| shared.jobs.get(s).is_some_and(|t| !t.job.released));
-            (shared.cfg.clone(), with_claude)
+            shared.cfg.clone()
         };
         self.claude_groups = groups;
-
-        for scope in with_claude {
-            let result = self.systemd.release(&scope);
-            let mut shared = lock(&self.shared);
-            if let Some(tracked) = shared.jobs.get_mut(&scope) {
-                tracked.job.released = true;
-                let job = tracked.job.label.clone();
-                shared.event("release", json!({"job": job, "error": error_text(&result)}));
-            }
-        }
 
         let mut found = Vec::new();
         let mut simulated = Vec::new();
@@ -305,7 +301,7 @@ impl Daemon {
             self.systemd.scopes()
         };
 
-        let jobs: Vec<Job> = {
+        {
             let mut shared = lock(&self.shared);
             for (scope, job) in found {
                 if shared.jobs.contains_key(&scope) {
@@ -348,10 +344,19 @@ impl Daemon {
                 }
             }
             shared.update_jobs(now_s, &infos);
-            shared.jobs.values().map(|t| t.job.clone()).collect()
-        };
+        }
+        // a failed release is tried again, because the job stays in the list
+        for scope in scopes_with_claude(&procs) {
+            if lock(&self.shared).jobs.contains_key(&scope) {
+                self.release(&scope);
+            }
+        }
 
-        let state = lock(&self.shared).state;
+        let (state, jobs): (State, Vec<Job>) = {
+            let shared = lock(&self.shared);
+            let jobs = shared.jobs.values().map(|t| t.job.clone());
+            (shared.state, jobs.collect())
+        };
         let max_frozen_s = cfg.states.max_frozen_minutes * 60;
         let actions =
             self.policy
@@ -362,7 +367,21 @@ impl Daemon {
         Ok(())
     }
 
-    fn act(&mut self, now_s: u64, dry_run: bool, action: Action) {
+    fn release(&self, scope: &str) {
+        let result = self.systemd.release(scope);
+        let mut shared = lock(&self.shared);
+        let Some(tracked) = shared.jobs.get_mut(scope) else {
+            return;
+        };
+        let first = !tracked.job.released;
+        tracked.job.released = true;
+        if first {
+            let fields = json!({"job": tracked.job.label, "error": error_text(&result)});
+            shared.event("release", fields);
+        }
+    }
+
+    fn act(&self, now_s: u64, dry_run: bool, action: Action) {
         let (event, scope) = match &action {
             Action::Freeze(scope) => ("pause", scope),
             Action::Thaw(scope) => ("resume", scope),
@@ -370,19 +389,19 @@ impl Daemon {
             Action::Kill(scope) => ("kill", scope),
         };
         let result = if dry_run {
-            Ok(())
+            Ok(true)
         } else {
             match &action {
-                Action::Freeze(_) => self.systemd.freeze(scope),
-                Action::Thaw(_) => self.systemd.thaw(scope),
-                // a frozen process cannot react to SIGTERM
-                Action::Terminate(_) => self
-                    .systemd
-                    .thaw(scope)
-                    .and_then(|()| self.systemd.signal(scope, "SIGTERM")),
+                Action::Freeze(_) => self.systemd.pause(scope),
+                Action::Thaw(_) => self.systemd.thaw(scope).map(|()| true),
+                Action::Terminate(_) => self.systemd.signal(scope, "SIGTERM"),
                 Action::Kill(_) => self.systemd.signal(scope, "SIGKILL"),
             }
         };
+        // Claude started inside the job after the scan
+        if matches!(result, Ok(false)) {
+            return self.release(scope);
+        }
         let mut shared = lock(&self.shared);
         let Some(tracked) = shared.jobs.get_mut(scope) else {
             return;
@@ -404,7 +423,7 @@ impl Daemon {
     }
 }
 
-fn error_text(result: &io::Result<()>) -> Option<String> {
+fn error_text<T>(result: &io::Result<T>) -> Option<String> {
     result.as_ref().err().map(io::Error::to_string)
 }
 
@@ -497,7 +516,9 @@ pub fn run(thaw_all_only: bool) -> io::Result<()> {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let shared = shared.clone();
-            std::thread::spawn(move || serve(stream, &shared, clock.elapsed().as_secs()));
+            let work = move || serve(stream, &shared, clock.elapsed().as_secs());
+            // without a thread there is no answer, and the hook lets the command run
+            let _ = std::thread::Builder::new().spawn(work);
         }
     });
     loop {
@@ -573,6 +594,14 @@ mod tests {
         assert_eq!(s.cfg, Config::default());
         assert!(s.config_error.unwrap().contains("fast"));
         assert_eq!(events(&dir)[0]["event"], "config_error");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_reading_answers_run() {
+        let (mut s, dir) = shared("old", "dry_run = false");
+        assert_eq!(s.answer(10, ASK).unwrap()["answer"], "wait");
+        assert_eq!(s.answer(11, ASK).unwrap()["answer"], "run");
         fs::remove_dir_all(dir).unwrap();
     }
 

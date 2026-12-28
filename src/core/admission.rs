@@ -15,6 +15,8 @@ pub struct JobUse {
 }
 
 const RESERVE_S: u64 = 60;
+/// A command that needs memory shows up as a job within this time.
+const APPEAR_S: u64 = 10;
 
 #[derive(Default)]
 pub struct Admissions {
@@ -34,7 +36,10 @@ impl Admissions {
         if verdict.class < Class::Medium {
             return Answer::Run;
         }
-        self.recent.retain(|(at, _)| now_s - at <= RESERVE_S);
+        self.recent.retain(|(at, _)| {
+            let age = now_s.saturating_sub(*at);
+            age <= APPEAR_S || age <= RESERVE_S && jobs.iter().any(|job| job.first_seen_s >= *at)
+        });
         let forecast = Reading {
             available_mb: reading
                 .available_mb
@@ -140,13 +145,16 @@ mod tests {
     fn reservation_shrinks_with_use() {
         let mut a = Admissions::default();
         ask(&mut a, 0, GRADLE, 15, State::Normal, &[]);
-        let old = JobUse {
-            first_seen_s: 0,
-            used_mb: 9000,
-        };
         let mut b = Admissions::default();
-        ask(&mut b, 5, GRADLE, 15, State::Normal, &[]);
-        assert_ne!(ask(&mut b, 30, TSC, 10, State::Normal, &[old]), Answer::Run);
+        ask(&mut b, 0, GRADLE, 15, State::Normal, &[]);
+        let idle = JobUse {
+            first_seen_s: 2,
+            used_mb: 0,
+        };
+        assert_ne!(
+            ask(&mut b, 30, TSC, 10, State::Normal, &[idle]),
+            Answer::Run
+        );
         let job = JobUse {
             first_seen_s: 2,
             used_mb: 5120,
@@ -188,5 +196,23 @@ mod tests {
                 reason: "CPU is at 92°C. Retry later.".into()
             }
         );
+    }
+
+    #[test]
+    fn finished_command_gives_its_memory_back() {
+        let mut a = Admissions::default();
+        assert_eq!(
+            ask(&mut a, 0, "cargo fmt", 15, State::Normal, &[]),
+            Answer::Run
+        );
+        assert_ne!(ask(&mut a, 10, GRADLE, 15, State::Normal, &[]), Answer::Run);
+        assert_eq!(ask(&mut a, 11, GRADLE, 15, State::Normal, &[]), Answer::Run);
+    }
+
+    #[test]
+    fn late_request_does_not_break_the_clock() {
+        let mut a = Admissions::default();
+        ask(&mut a, 5, GRADLE, 15, State::Normal, &[]);
+        assert_ne!(ask(&mut a, 4, GRADLE, 15, State::Normal, &[]), Answer::Run);
     }
 }

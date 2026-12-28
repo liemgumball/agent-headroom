@@ -131,11 +131,16 @@ fn verdict(cfg: &Config, class: Class, expected: Option<u64>, cap: Option<u64>) 
     }
 }
 
+fn user_rule(cfg: &Config, texts: &[&str]) -> Option<Verdict> {
+    cfg.commands
+        .iter()
+        .find(|rule| texts.iter().any(|text| glob_match(&rule.pattern, text)))
+        .map(|rule| verdict(cfg, rule.class, rule.expected_mb, rule.cap_mb))
+}
+
 fn classify_text(cfg: &Config, texts: &[&str]) -> Verdict {
-    for rule in &cfg.commands {
-        if texts.iter().any(|text| glob_match(&rule.pattern, text)) {
-            return verdict(cfg, rule.class, rule.expected_mb, rule.cap_mb);
-        }
+    if let Some(found) = user_rule(cfg, texts) {
+        return found;
     }
     let is = |name: &&str| {
         texts.iter().any(|text| {
@@ -186,7 +191,8 @@ pub fn label<S: AsRef<str>>(argv: &[S]) -> String {
     let program = argv.first().map_or("", |p| file_name(p.as_ref()));
     let argument = argv.get(1).map_or("", |a| a.as_ref());
     let argument = argument.split('=').next().unwrap_or("");
-    if argument.is_empty() || argument.contains("://") {
+    let short_option = argument.starts_with('-') && !argument.starts_with("--");
+    if argument.is_empty() || short_option || argument.contains("://") {
         program.to_string()
     } else {
         format!("{program} {argument}")
@@ -199,7 +205,13 @@ pub fn classify_process(cfg: &Config, argv: &[String]) -> Verdict {
         return unknown;
     };
     if SHELLS.contains(&program) {
-        return unknown;
+        // only user rules can name a script, `sh -c <text>` is never matched
+        return match argv.get(1) {
+            Some(script) if !script.starts_with('-') => {
+                user_rule(cfg, &[&argv[1..].join(" ")]).unwrap_or(unknown)
+            }
+            _ => unknown,
+        };
     }
     let (mut name, mut args) = (program, &argv[1..]);
     if matches!(program, "node" | "python3")
@@ -312,10 +324,7 @@ mod tests {
     #[test]
     fn labels_leave_out_secrets() {
         let cfg = Config::default();
-        assert_eq!(
-            command_label(&cfg, r#"curl -H "Authorization: x""#),
-            "curl -H"
-        );
+        assert_eq!(command_label(&cfg, r#"curl -H "Authorization: x""#), "curl");
         assert_eq!(
             command_label(&cfg, "TOKEN=abc ./run.sh --key=abc"),
             "run.sh --key"
@@ -325,6 +334,29 @@ mod tests {
             command_label(&cfg, "cd app && ./gradlew build -x"),
             "gradlew build"
         );
+    }
+
+    #[test]
+    fn short_options_are_not_logged() {
+        assert_eq!(label(&["mysql", "-pS3cret"]), "mysql");
+        assert_eq!(label(&["tool", "--quiet"]), "tool --quiet");
+    }
+
+    #[test]
+    fn user_rules_apply_to_shell_scripts() {
+        let cfg = Config::parse(
+            "[[commands]]\nmatch = \"./scripts/import-data.sh*\"\nclass = \"heavy\"\ncap_gb = 3\n\
+             [[commands]]\nmatch = \"*cargo*\"\nclass = \"heavy\"",
+        )
+        .unwrap();
+        let class = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            classify_process(&cfg, &argv)
+        };
+        let import = class(&["/bin/bash", "./scripts/import-data.sh", "x"]);
+        assert_eq!((import.class, import.cap_mb), (Class::Heavy, 3072));
+        assert_eq!(class(&["zsh", "-c", "cargo build"]).class, Class::Unknown);
+        assert_eq!(class(&["bash", "./gradlew", "build"]).class, Class::Unknown);
     }
 
     #[test]

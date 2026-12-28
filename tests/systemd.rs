@@ -303,7 +303,7 @@ fn job_with_claude_is_released_and_never_paused() {
                 open('/proc/self/comm', 'w').write('claude'); time.sleep(30)";
     let child = start_marked("python3", &["-c", code]);
     let config = "dry_run = false\ntotal_cap_gb = 4\n[[commands]]\nmatch = \"python3 -c*\"\nclass = \"heavy\"\n\
-                  [states.pause]\nenabled = false\n[states.stop]\nenabled = false";
+                  [[states.pause.when]]\navailable_below_gb = 100000\nfor_seconds = 1";
     let mut live = Live::new("claude", config, &[child.0.id()]);
     live.daemon.tick(0).unwrap();
     assert!(cgroup(child.0.id()).contains(SLICE));
@@ -313,6 +313,7 @@ fn job_with_claude_is_released_and_never_paused() {
     live.daemon.tick(4).unwrap();
     live.daemon.tick(6).unwrap();
     let events = live.events();
+    assert!(!events.contains(&"pause".to_string()), "{events:?}");
     assert_eq!(
         events.iter().filter(|e| *e == "release").count(),
         1,
@@ -323,4 +324,26 @@ fn job_with_claude_is_released_and_never_paused() {
         1,
         "{events:?}"
     );
+}
+
+/// Claude starts inside the job after the scan, so only the check right before the action sees it.
+#[test]
+#[ignore = "needs systemd"]
+fn claude_started_after_the_scan_is_not_paused_or_stopped() {
+    let systemd = systemd();
+    let code = "import time; open('/proc/self/comm', 'w').write('claude'); time.sleep(30)";
+    let child = start("python3", &["-c", code]);
+    let scope = systemd.cap(&job(child.0.id(), 200)).unwrap();
+    wait_until("renamed", || {
+        fs::read_to_string(format!("/proc/{}/comm", child.0.id()))
+            .unwrap()
+            .trim()
+            == "claude"
+    });
+    assert!(!systemd.pause(&scope).unwrap());
+    assert!(!info(&systemd, &scope).unwrap().frozen);
+    assert!(!systemd.signal(&scope, "SIGTERM").unwrap());
+    assert!(!info(&systemd, &scope).unwrap().frozen);
+    sleep(Duration::from_millis(300));
+    assert!(cgroup(child.0.id()).contains(&scope), "still alive");
 }

@@ -117,3 +117,18 @@ fn bad_input_lets_command_run() {
     }
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn stuck_request_ends_at_the_deadline() {
+    let start = Instant::now();
+    let stuck = hook::with_deadline(Duration::from_millis(50), || {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(1)
+    });
+    assert!(stuck.is_err());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        hook::with_deadline(Duration::from_secs(1), || Ok(2)).unwrap(),
+        2
+    );
+}

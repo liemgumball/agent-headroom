@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -16,14 +17,30 @@ pub fn socket_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("headroom.sock"))
 }
 
+/// Runs `work` in a thread and gives up on it after `limit`.
+pub fn with_deadline<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || sender.send(work()))?;
+    receiver
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+}
+
 pub fn request(socket: &Path, body: &Value) -> io::Result<Value> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    writeln!(stream, "{body}")?;
-    let mut line = String::new();
-    BufReader::new(stream.take(MAX_ANSWER)).read_line(&mut line)?;
-    Ok(serde_json::from_str(&line)?)
+    let (socket, body) = (socket.to_path_buf(), body.to_string());
+    // connecting to a Unix socket has no timeout of its own
+    with_deadline(2 * TIMEOUT, move || {
+        let mut stream = UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        writeln!(stream, "{body}")?;
+        let mut line = String::new();
+        BufReader::new(stream.take(MAX_ANSWER)).read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    })
 }
 
 /// Returns the refusal for Claude Code, or `None` to let the command run.

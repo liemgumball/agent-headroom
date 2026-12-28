@@ -6,7 +6,7 @@ use std::{fs, io};
 
 use super::proc::read_stat;
 use crate::core::config::Class;
-use crate::core::jobs::NewJob;
+use crate::core::jobs::{NewJob, is_claude_name};
 
 #[derive(Debug, Clone)]
 pub struct ScopeInfo {
@@ -23,7 +23,10 @@ pub struct Systemd {
 }
 
 fn run(program: &str, args: &[&str]) -> io::Result<String> {
-    let out = Command::new(program).arg("--user").args(args).output()?;
+    let out = Command::new("timeout")
+        .args(["10", program, "--user"])
+        .args(args)
+        .output()?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
@@ -182,8 +185,38 @@ impl Systemd {
         run("systemctl", &["thaw", scope]).map(drop)
     }
 
-    pub fn signal(&self, scope: &str, signal: &str) -> io::Result<()> {
-        run("systemctl", &["kill", "--signal", signal, scope]).map(drop)
+    fn has_claude(&self, scope: &str) -> io::Result<bool> {
+        let procs = fs::read_to_string(self.cgroup.join(scope).join("cgroup.procs"))?;
+        Ok(procs.lines().any(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/comm"))
+                .is_ok_and(|name| is_claude_name(name.trim()))
+        }))
+    }
+
+    /// Freezes the job. Returns false, with the job running, if Claude is inside.
+    pub fn pause(&self, scope: &str) -> io::Result<bool> {
+        self.freeze(scope)?;
+        if self.has_claude(scope)? {
+            self.thaw(scope)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Sends a signal to the job. Returns false and sends nothing if Claude is inside.
+    pub fn signal(&self, scope: &str, signal: &str) -> io::Result<bool> {
+        // A frozen job cannot start Claude between the check and the signal.
+        // A job that cannot be frozen now must still be stoppable, so go on without it.
+        let _ = self.freeze(scope);
+        let safe = !self.has_claude(scope)?;
+        let sent = if safe {
+            run("systemctl", &["kill", "--signal", signal, scope])
+        } else {
+            Ok(String::new())
+        };
+        // A frozen process cannot react to SIGTERM. The scope can already be gone here.
+        let _ = self.thaw(scope);
+        sent.map(|_| safe)
     }
 
     pub fn scopes(&self) -> Vec<ScopeInfo> {

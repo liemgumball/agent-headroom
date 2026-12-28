@@ -137,7 +137,7 @@ A command is not only "heavy" or "not heavy". Each command gets a class with an 
 | 9 GB | `./gradlew build` (6 GB) | 3 GB | Waits |
 | 9 GB | `tsc` (2 GB) | 7 GB | Runs |
 
-For 60 seconds after a job starts, its unused expected memory stays reserved. Without this, two builds that start together would both see the same free memory.
+For 60 seconds after a job starts, its unused expected memory stays reserved. If no job shows up within 10 seconds, or the job ends, the reservation ends too. Without this, two builds that start together would both see the same free memory.
 
 **Unknown commands** are judged by what they do, not by their name. If an agent process and its children use more than 2 GB, the service guards them like a `heavy` job. This covers scripts and tools that no rule names.
 
@@ -180,7 +180,7 @@ Every 2 seconds the service scans the user's processes. A process is guarded whe
 - If one of its parents is a `claude` process, `CLAUDE_PID` is the id of the nearest one. This excludes the MCP servers of a nested `claude -p`, which inherit the outer value.
 - Its command line matches a `medium` or `heavy` rule, or it and its children use more than 2 GB.
 
-Processes named `claude` or `claude-desktop` are always excluded, including nested `claude -p` workers. If a guarded job starts a `claude` process, the service removes the cap from that job and never pauses or stops it.
+Processes named `claude` or `claude-desktop` are always excluded, including nested `claude -p` workers. A process that is a parent of a `claude` process is never guarded either. If a guarded job starts a `claude` process, the service moves that job out of its capped group and never pauses or stops it. It checks this again right before each pause and stop.
 
 The hook also checks `docker run`, `docker build` and `docker compose up` as `heavy` before they start, but the service cannot cap containers.
 
@@ -281,7 +281,7 @@ If `stop` is off, frozen jobs stay frozen until memory recovers or the user acts
 ### Configuration and log
 
 - `~/.config/headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid, the service reports it and uses defaults.
-- `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. Command lines are cut to the program name and first argument, so secrets are not logged.
+- `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
 - When a Claude process group disappears, the service logs the last known machine state.
 
 ### Rust

@@ -55,8 +55,12 @@ const KILL_AFTER_S: u64 = 10;
 const ACTION_GAP_S: u64 = 10;
 const NORMAL_BEFORE_THAW_S: u64 = 30;
 
+pub fn is_claude_name(name: &str) -> bool {
+    matches!(name, "claude" | "claude-desktop")
+}
+
 pub fn is_claude(proc: &Proc) -> bool {
-    matches!(proc.name.as_str(), "claude" | "claude-desktop")
+    is_claude_name(&proc.name)
 }
 
 pub fn scopes_with_claude(procs: &[Proc]) -> Vec<String> {
@@ -95,9 +99,16 @@ fn is_candidate(by_pid: &HashMap<u32, &Proc>, proc: &Proc) -> bool {
 
 pub fn find_new_jobs(cfg: &Config, procs: &[Proc]) -> Vec<NewJob> {
     let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+    // Pausing or stopping a parent of Claude would hurt Claude too.
+    let above_claude: HashSet<u32> = procs
+        .iter()
+        .filter(|p| is_claude(p))
+        .flat_map(|p| ancestors(&by_pid, p))
+        .map(|p| p.pid)
+        .collect();
     let candidates: HashMap<u32, (&Proc, Verdict)> = procs
         .iter()
-        .filter(|p| is_candidate(&by_pid, p))
+        .filter(|p| !above_claude.contains(&p.pid) && is_candidate(&by_pid, p))
         .map(|p| (p.pid, (p, classify_process(cfg, &p.argv))))
         .collect();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -277,7 +288,7 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!((jobs[0].root, pids(&jobs[0])), (12, vec![12, 13]));
         assert_eq!(jobs[0].verdict.class, Class::Heavy);
-        assert_eq!(jobs[0].label, "java -jar");
+        assert_eq!(jobs[0].label, "java");
     }
 
     #[test]
@@ -347,6 +358,22 @@ mod tests {
         let jobs = find(&[
             p(11, 1, "run-all.sh", 5, M),
             p(12, 11, "claude -p hi", 5000, M),
+        ]);
+        assert!(jobs.is_empty(), "{jobs:?}");
+    }
+
+    #[test]
+    fn parents_of_claude_are_never_guarded() {
+        let jobs = find(&[
+            p(20, 1, "queue.sh", 5, M),
+            p(21, 20, "claude -p hi", 300, M),
+            p(22, 20, "import a", 2500, M),
+        ]);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(pids(&jobs[0]), [22]);
+        let jobs = find(&[
+            p(30, 1, "java runner", 3000, M),
+            p(31, 30, "claude -p hi", 300, M),
         ]);
         assert!(jobs.is_empty(), "{jobs:?}");
     }
