@@ -2,4 +2,7 @@
 compile_error!("headroom supports only Linux in this release");
 
 pub mod core;
+pub mod daemon;
+pub mod events;
+pub mod hook;
 pub mod linux;

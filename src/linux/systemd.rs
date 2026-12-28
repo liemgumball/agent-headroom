@@ -35,6 +35,16 @@ fn start_of(pid: u32) -> Option<u64> {
     read_stat(Path::new(&format!("/proc/{pid}"))).map(|(_, start, _)| start)
 }
 
+pub fn scope_name(slice: &str, job: &NewJob, start: u64) -> String {
+    let class = match job.verdict.class {
+        Class::Heavy => "heavy",
+        Class::Medium => "medium",
+        _ => "unknown",
+    };
+    let prefix = slice.trim_end_matches(".slice");
+    format!("{prefix}-{class}-{}-{start}.scope", job.root)
+}
+
 impl Systemd {
     pub fn new(slice: &str) -> io::Result<Self> {
         let manager = run("systemctl", &["show", "--property=ControlGroup", "--value"])?;
@@ -124,12 +134,7 @@ impl Systemd {
         else {
             return Err(io::Error::other(format!("process {} has ended", job.root)));
         };
-        let class = match job.verdict.class {
-            Class::Heavy => "heavy",
-            Class::Medium => "medium",
-            _ => "unknown",
-        };
-        let scope = format!("{}-{class}-{}-{start}.scope", self.prefix(), job.root);
+        let scope = scope_name(&self.slice, job, *start);
         let bytes = (job.verdict.cap_mb << 20).to_string();
         self.start_scope(
             &scope,

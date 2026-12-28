@@ -155,8 +155,8 @@ fn classify_text(cfg: &Config, texts: &[&str]) -> Verdict {
     verdict(cfg, class, None, None)
 }
 
-pub fn classify_command(cfg: &Config, command: &str) -> Verdict {
-    let mut highest = verdict(cfg, Class::Light, None, None);
+fn heaviest_segment<'a>(cfg: &Config, command: &'a str) -> (Verdict, Vec<&'a str>) {
+    let mut heaviest = (verdict(cfg, Class::Light, None, None), Vec::new());
     for segment in segments(command) {
         let words = without_wrappers(segment);
         let Some(program) = words.first() else {
@@ -165,11 +165,32 @@ pub fn classify_command(cfg: &Config, command: &str) -> Verdict {
         let stripped = words.join(" ");
         let reduced = format!("{}{}", file_name(program), &stripped[program.len()..]);
         let found = classify_text(cfg, &[segment.trim(), &stripped, &reduced]);
-        if found.class > highest.class {
-            highest = found;
+        if found.class > heaviest.0.class || heaviest.1.is_empty() {
+            heaviest = (found, words);
         }
     }
-    highest
+    heaviest
+}
+
+pub fn classify_command(cfg: &Config, command: &str) -> Verdict {
+    heaviest_segment(cfg, command).0
+}
+
+/// Short name of a command for the log.
+pub fn command_label(cfg: &Config, command: &str) -> String {
+    label(&heaviest_segment(cfg, command).1)
+}
+
+/// Program name and first argument, without parts that can hold secrets.
+pub fn label<S: AsRef<str>>(argv: &[S]) -> String {
+    let program = argv.first().map_or("", |p| file_name(p.as_ref()));
+    let argument = argv.get(1).map_or("", |a| a.as_ref());
+    let argument = argument.split('=').next().unwrap_or("");
+    if argument.is_empty() || argument.contains("://") {
+        program.to_string()
+    } else {
+        format!("{program} {argument}")
+    }
 }
 
 pub fn classify_process(cfg: &Config, argv: &[String]) -> Verdict {
@@ -286,6 +307,24 @@ mod tests {
         assert_eq!((import.class, import.expected_mb), (Class::Heavy, 5120));
         let fmt = classify_command(&cfg, "cargo fmt");
         assert_eq!((fmt.class, fmt.expected_mb), (Class::Light, 0));
+    }
+
+    #[test]
+    fn labels_leave_out_secrets() {
+        let cfg = Config::default();
+        assert_eq!(
+            command_label(&cfg, r#"curl -H "Authorization: x""#),
+            "curl -H"
+        );
+        assert_eq!(
+            command_label(&cfg, "TOKEN=abc ./run.sh --key=abc"),
+            "run.sh --key"
+        );
+        assert_eq!(command_label(&cfg, "curl https://me:pw@host/"), "curl");
+        assert_eq!(
+            command_label(&cfg, "cd app && ./gradlew build -x"),
+            "gradlew build"
+        );
     }
 
     #[test]

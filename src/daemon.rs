@@ -1,0 +1,588 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use std::{env, fs};
+
+use serde_json::{Value, json};
+
+use crate::core::admission::{Admissions, Answer, JobUse};
+use crate::core::classify::{classify_command, command_label, label};
+use crate::core::config::{Class, Config};
+use crate::core::jobs::{Action, Job, Policy, find_new_jobs, is_claude, scopes_with_claude};
+use crate::core::state::{Reading, State, StateTracker, skipped_rules};
+use crate::events::EventLog;
+use crate::hook::socket_path;
+use crate::linux::proc::{Machine, ProcTable};
+use crate::linux::systemd::{ScopeInfo, Systemd, scope_name};
+
+const TICK: Duration = Duration::from_secs(2);
+const MAX_REQUEST: u64 = 4 << 20;
+
+pub struct Settings {
+    pub config: PathBuf,
+    pub log: PathBuf,
+    pub slice: String,
+    /// Look only at these processes. `None` means all.
+    pub only: Option<HashSet<u32>>,
+}
+
+impl Settings {
+    pub fn from_env() -> Settings {
+        let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+        let path = |name: &str, default: &str| {
+            env::var_os(name).map_or_else(|| home.join(default), PathBuf::from)
+        };
+        Settings {
+            config: path("HEADROOM_CONFIG", ".config/headroom/config.toml"),
+            log: path("HEADROOM_STATE_DIR", ".local/state/headroom").join("events.jsonl"),
+            slice: env::var("HEADROOM_SLICE").unwrap_or_else(|_| "headroom.slice".into()),
+            only: None,
+        }
+    }
+}
+
+/// A missing file means defaults.
+pub fn load_config(path: &Path) -> Result<Config, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Config::parse(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+struct Tracked {
+    job: Job,
+    cap_mb: u64,
+    peak_mb: u64,
+    oom_kills: u64,
+}
+
+/// What the socket thread and the loop both use.
+struct Shared {
+    cfg: Config,
+    config_error: Option<String>,
+    reading: Option<Reading>,
+    state: State,
+    jobs: HashMap<String, Tracked>,
+    admissions: Admissions,
+    log: EventLog,
+}
+
+impl Shared {
+    fn new(config: &Path, log: EventLog) -> Self {
+        let (cfg, config_error) = match load_config(config) {
+            Ok(cfg) => (cfg, None),
+            Err(error) => (Config::default(), Some(error)),
+        };
+        let mut shared = Shared {
+            cfg,
+            config_error,
+            reading: None,
+            state: State::Normal,
+            jobs: HashMap::new(),
+            admissions: Admissions::default(),
+            log,
+        };
+        if let Some(error) = shared.config_error.clone() {
+            eprintln!("invalid config, using defaults: {error}");
+            shared.event("config_error", json!({"error": error}));
+        }
+        shared
+    }
+
+    fn event(&mut self, event: &str, mut fields: Value) {
+        fields["dry_run"] = self.cfg.dry_run.into();
+        fields["state"] = format!("{:?}", self.state).into();
+        fields["machine"] = machine_json(self.reading);
+        self.log.write(event, fields);
+    }
+
+    /// The answer to one request, or `None` if it makes no sense.
+    fn answer(&mut self, now_s: u64, line: &str) -> Option<Value> {
+        let request: Value = serde_json::from_str(line).ok()?;
+        match request["op"].as_str()? {
+            "ask" => Some(self.ask(now_s, &request)),
+            "refused" => {
+                let job = command_label(&self.cfg, request["command"].as_str()?);
+                self.event("refused", json!({"job": job, "reason": request["reason"]}));
+                Some(json!({"answer": "ok"}))
+            }
+            "status" => Some(self.status()),
+            _ => None,
+        }
+    }
+
+    fn ask(&mut self, now_s: u64, request: &Value) -> Value {
+        let run = json!({"answer": "run"});
+        let (Some(command), Some(reading)) = (request["command"].as_str(), self.reading) else {
+            return run;
+        };
+        let jobs: Vec<JobUse> = self
+            .jobs
+            .values()
+            .map(|t| JobUse {
+                first_seen_s: t.job.first_seen_s,
+                used_mb: t.job.used_mb,
+            })
+            .collect();
+        let verdict = classify_command(&self.cfg, command);
+        let states = &self.cfg.states;
+        let answer = self
+            .admissions
+            .ask(now_s, &verdict, &reading, self.state, states, &jobs);
+        let Answer::Wait { reason } = answer else {
+            return run;
+        };
+        if request["attempt"] == 0 {
+            let job = command_label(&self.cfg, command);
+            self.event("hold", json!({"job": job, "reason": reason}));
+        }
+        if self.cfg.dry_run {
+            return run;
+        }
+        json!({"answer": "wait", "reason": reason})
+    }
+
+    fn status(&self) -> Value {
+        let mut jobs: Vec<&Tracked> = self.jobs.values().collect();
+        jobs.sort_by_key(|t| t.job.first_seen_s);
+        let jobs: Vec<Value> = jobs
+            .iter()
+            .map(|t| {
+                json!({
+                    "job": t.job.label,
+                    "class": format!("{:?}", t.job.class),
+                    "used_mb": t.job.used_mb,
+                    "cap_mb": t.cap_mb,
+                    "frozen": t.job.frozen_since_s.is_some(),
+                })
+            })
+            .collect();
+        let skipped = self
+            .reading
+            .map(|reading| skipped_rules(&self.cfg.states, &reading));
+        json!({
+            "dry_run": self.cfg.dry_run,
+            "profile": self.cfg.profile,
+            "config_error": self.config_error,
+            "state": format!("{:?}", self.state),
+            "machine": machine_json(self.reading),
+            "skipped_rules": skipped,
+            "jobs": jobs,
+        })
+    }
+}
+
+fn machine_json(reading: Option<Reading>) -> Value {
+    reading.map_or(Value::Null, |r| {
+        json!({
+            "available_mb": r.available_mb,
+            "swap_used_percent": r.swap_used_percent,
+            "temp_c": r.temp_c,
+        })
+    })
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub struct Daemon {
+    shared: Arc<Mutex<Shared>>,
+    slice: String,
+    only: Option<HashSet<u32>>,
+    machine: Machine,
+    table: ProcTable,
+    systemd: Systemd,
+    tracker: StateTracker,
+    policy: Policy,
+    claude_groups: HashSet<String>,
+    failed_caps: HashSet<String>,
+}
+
+impl Daemon {
+    pub fn new(settings: Settings) -> io::Result<Daemon> {
+        let systemd = Systemd::new(&settings.slice)?;
+        let shared = Shared::new(&settings.config, EventLog::open(&settings.log)?);
+        systemd.thaw_all()?;
+        if !shared.cfg.dry_run {
+            systemd.prepare(shared.cfg.total_cap_mb)?;
+        }
+        Ok(Daemon {
+            shared: Arc::new(Mutex::new(shared)),
+            only: settings.only,
+            machine: Machine::new(Path::new("/proc"), Path::new("/sys")),
+            table: ProcTable::new(Path::new("/proc"), &settings.slice),
+            slice: settings.slice,
+            systemd,
+            tracker: StateTracker::default(),
+            policy: Policy::default(),
+            claude_groups: HashSet::new(),
+            failed_caps: HashSet::new(),
+        })
+    }
+
+    pub fn status(&self) -> Value {
+        lock(&self.shared).status()
+    }
+
+    /// One round. Never holds the lock while a systemd command runs.
+    pub fn tick(&mut self, now_s: u64) -> io::Result<()> {
+        let reading = self.machine.read()?;
+        let mut procs = self.table.scan();
+        if let Some(only) = &self.only {
+            procs.retain(|p| only.contains(&p.pid));
+        }
+
+        let groups: HashSet<String> = procs
+            .iter()
+            .filter(|p| is_claude(p))
+            .map(|p| p.cgroup.clone())
+            .collect();
+        let (cfg, with_claude) = {
+            let mut shared = lock(&self.shared);
+            // logged before the new reading is stored, to show the state before the end
+            for cgroup in self.claude_groups.difference(&groups) {
+                let group = cgroup.rsplit('/').next();
+                shared.event("claude_ended", json!({"group": group}));
+            }
+            shared.reading = Some(reading);
+            shared.state = self.tracker.tick(now_s, &shared.cfg.states, &reading);
+            let mut with_claude = scopes_with_claude(&procs);
+            with_claude.retain(|s| shared.jobs.get(s).is_some_and(|t| !t.job.released));
+            (shared.cfg.clone(), with_claude)
+        };
+        self.claude_groups = groups;
+
+        for scope in with_claude {
+            let result = self.systemd.release(&scope);
+            let mut shared = lock(&self.shared);
+            if let Some(tracked) = shared.jobs.get_mut(&scope) {
+                tracked.job.released = true;
+                let job = tracked.job.label.clone();
+                shared.event("release", json!({"job": job, "error": error_text(&result)}));
+            }
+        }
+
+        let mut found = Vec::new();
+        let mut simulated = Vec::new();
+        for job in find_new_jobs(&cfg, &procs) {
+            let member = |pid| procs.iter().find(move |p| p.pid == pid);
+            let start = member(job.root).map_or(0, |p| p.start);
+            let mut scope = scope_name(&self.slice, &job, start);
+            if cfg.dry_run {
+                let used = job.members.iter().filter_map(|m| member(m.0));
+                simulated.push(ScopeInfo {
+                    scope: scope.clone(),
+                    used_mb: used.map(|p| p.anon_mb).sum(),
+                    peak_mb: 0,
+                    oom_kills: 0,
+                    frozen: false,
+                });
+            } else {
+                match self.systemd.cap(&job) {
+                    Ok(name) => scope = name,
+                    // most often the job has ended, and a real problem comes back every round
+                    Err(error) => {
+                        if self.failed_caps.insert(scope) {
+                            let fields = json!({"job": job.label, "error": error.to_string()});
+                            lock(&self.shared).event("cap_failed", fields);
+                        }
+                        continue;
+                    }
+                }
+            }
+            found.push((scope, job));
+        }
+        let infos = if cfg.dry_run {
+            simulated
+        } else {
+            self.systemd.scopes()
+        };
+
+        let jobs: Vec<Job> = {
+            let mut shared = lock(&self.shared);
+            for (scope, job) in found {
+                if shared.jobs.contains_key(&scope) {
+                    continue;
+                }
+                let fields = json!({"job": job.label, "class": format!("{:?}", job.verdict.class),
+                    "cap_mb": job.verdict.cap_mb, "processes": job.members.len()});
+                shared.event("cap", fields);
+                let tracked = new_tracked(
+                    &scope,
+                    job.label,
+                    job.verdict.class,
+                    now_s,
+                    job.verdict.cap_mb,
+                );
+                shared.jobs.insert(scope, tracked);
+            }
+            for info in &infos {
+                // a scope from before a restart
+                if !shared.jobs.contains_key(&info.scope) {
+                    let in_scope =
+                        |p: &&crate::core::jobs::Proc| p.scope.as_ref() == Some(&info.scope);
+                    let name = procs
+                        .iter()
+                        .find(in_scope)
+                        .map_or_else(String::new, |p| label(&p.argv));
+                    let class = if info.scope.contains("-medium-") {
+                        Class::Medium
+                    } else {
+                        Class::Heavy
+                    };
+                    let cap_mb = if class == Class::Medium {
+                        cfg.medium.cap_mb
+                    } else {
+                        cfg.heavy.cap_mb
+                    };
+                    let mut tracked = new_tracked(&info.scope, name, class, now_s, cap_mb);
+                    tracked.oom_kills = info.oom_kills;
+                    shared.jobs.insert(info.scope.clone(), tracked);
+                }
+            }
+            shared.update_jobs(now_s, &infos);
+            shared.jobs.values().map(|t| t.job.clone()).collect()
+        };
+
+        let state = lock(&self.shared).state;
+        let max_frozen_s = cfg.states.max_frozen_minutes * 60;
+        let actions =
+            self.policy
+                .decide(now_s, state, cfg.states.stop.enabled, max_frozen_s, &jobs);
+        for action in actions {
+            self.act(now_s, cfg.dry_run, action);
+        }
+        Ok(())
+    }
+
+    fn act(&mut self, now_s: u64, dry_run: bool, action: Action) {
+        let (event, scope) = match &action {
+            Action::Freeze(scope) => ("pause", scope),
+            Action::Thaw(scope) => ("resume", scope),
+            Action::Terminate(scope) => ("stop", scope),
+            Action::Kill(scope) => ("kill", scope),
+        };
+        let result = if dry_run {
+            Ok(())
+        } else {
+            match &action {
+                Action::Freeze(_) => self.systemd.freeze(scope),
+                Action::Thaw(_) => self.systemd.thaw(scope),
+                // a frozen process cannot react to SIGTERM
+                Action::Terminate(_) => self
+                    .systemd
+                    .thaw(scope)
+                    .and_then(|()| self.systemd.signal(scope, "SIGTERM")),
+                Action::Kill(_) => self.systemd.signal(scope, "SIGKILL"),
+            }
+        };
+        let mut shared = lock(&self.shared);
+        let Some(tracked) = shared.jobs.get_mut(scope) else {
+            return;
+        };
+        let job = &mut tracked.job;
+        if result.is_ok() {
+            match action {
+                Action::Freeze(_) => job.frozen_since_s = Some(now_s),
+                Action::Thaw(_) => job.frozen_since_s = None,
+                // a simulated job never ends from this, so leave it alone afterwards
+                Action::Terminate(_) if dry_run => job.released = true,
+                Action::Terminate(_) => job.stopping_since_s = Some(now_s),
+                Action::Kill(_) => {}
+            }
+        }
+        let fields =
+            json!({"job": job.label, "used_mb": job.used_mb, "error": error_text(&result)});
+        shared.event(event, fields);
+    }
+}
+
+fn error_text(result: &io::Result<()>) -> Option<String> {
+    result.as_ref().err().map(io::Error::to_string)
+}
+
+fn new_tracked(scope: &str, label: String, class: Class, now_s: u64, cap_mb: u64) -> Tracked {
+    Tracked {
+        job: Job {
+            scope: scope.to_string(),
+            label,
+            class,
+            first_seen_s: now_s,
+            used_mb: 0,
+            frozen_since_s: None,
+            stopping_since_s: None,
+            released: false,
+        },
+        cap_mb,
+        peak_mb: 0,
+        oom_kills: 0,
+    }
+}
+
+impl Shared {
+    fn update_jobs(&mut self, now_s: u64, infos: &[ScopeInfo]) {
+        let dry_run = self.cfg.dry_run;
+        let mut events = Vec::new();
+        self.jobs.retain(|scope, tracked| {
+            let job = &mut tracked.job;
+            let Some(info) = infos.iter().find(|info| info.scope == *scope) else {
+                events.push((
+                    "job_end",
+                    json!({"job": job.label, "peak_mb": tracked.peak_mb}),
+                ));
+                return false;
+            };
+            job.used_mb = info.used_mb;
+            tracked.peak_mb = tracked.peak_mb.max(info.peak_mb).max(info.used_mb);
+            if info.oom_kills > tracked.oom_kills {
+                tracked.oom_kills = info.oom_kills;
+                events.push((
+                    "oom_kill",
+                    json!({"job": job.label, "cap_mb": tracked.cap_mb}),
+                ));
+            }
+            if !dry_run {
+                job.frozen_since_s = info.frozen.then(|| job.frozen_since_s.unwrap_or(now_s));
+            }
+            true
+        });
+        for (event, fields) in events {
+            self.event(event, fields);
+        }
+    }
+}
+
+fn listen(path: &Path) -> io::Result<UnixListener> {
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::other("headroom is already running"));
+    }
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn serve(stream: UnixStream, shared: &Mutex<Shared>, now_s: u64) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    let answer = lock(shared).answer(now_s, &line);
+    if let Some(answer) = answer {
+        writeln!(&stream, "{answer}")?;
+    }
+    Ok(())
+}
+
+pub fn run(thaw_all_only: bool) -> io::Result<()> {
+    let settings = Settings::from_env();
+    if thaw_all_only {
+        return Systemd::new(&settings.slice)?.thaw_all();
+    }
+    let socket = socket_path().ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let listener = listen(&socket)?;
+    let mut daemon = Daemon::new(settings)?;
+    let clock = Instant::now();
+    let shared = daemon.shared.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let shared = shared.clone();
+            std::thread::spawn(move || serve(stream, &shared, clock.elapsed().as_secs()));
+        }
+    });
+    loop {
+        if let Err(error) = daemon.tick(clock.elapsed().as_secs()) {
+            eprintln!("skipped one round: {error}");
+        }
+        sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(name: &str, config: &str) -> (Shared, PathBuf) {
+        let dir = env::temp_dir().join(format!("headroom-daemon-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, config).unwrap();
+        let log = EventLog::open(&dir.join("events.jsonl")).unwrap();
+        let mut shared = Shared::new(&path, log);
+        shared.reading = Some(Reading {
+            available_mb: 5000,
+            swap_used_percent: None,
+            temp_c: None,
+        });
+        shared.state = State::Hold;
+        (shared, dir)
+    }
+
+    fn events(dir: &Path) -> Vec<Value> {
+        let text = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    const ASK: &str = r#"{"op":"ask","command":"./gradlew build --token=x","attempt":0}"#;
+
+    #[test]
+    fn live_service_holds_and_logs_once() {
+        let (mut s, dir) = shared("live", "dry_run = false");
+        let answer = s.answer(5, ASK).unwrap();
+        assert_eq!(answer["answer"], "wait");
+        assert!(answer["reason"].as_str().unwrap().contains("4.9 GB free"));
+        s.answer(10, &ASK.replace(":0}", ":1}"));
+        let log = events(&dir);
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0]["event"].as_str(), log[0]["job"].as_str()),
+            (Some("hold"), Some("gradlew build"))
+        );
+        assert_eq!(log[0]["dry_run"], false);
+        assert_eq!(
+            s.answer(11, r#"{"op":"ask","command":"git status"}"#)
+                .unwrap()["answer"],
+            "run"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dry_run_always_answers_run() {
+        let (mut s, dir) = shared("dry", "");
+        assert_eq!(s.answer(5, ASK).unwrap(), json!({"answer": "run"}));
+        assert_eq!(events(&dir)[0]["dry_run"], true);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_config_uses_defaults() {
+        let (s, dir) = shared("invalid", "dry_run = false\nprofile = \"fast\"");
+        assert_eq!(s.cfg, Config::default());
+        assert!(s.config_error.unwrap().contains("fast"));
+        assert_eq!(events(&dir)[0]["event"], "config_error");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_reading_yet_answers_run() {
+        let (mut s, dir) = shared("early", "dry_run = false");
+        s.reading = None;
+        assert_eq!(s.answer(0, ASK).unwrap()["answer"], "run");
+        assert_eq!(s.answer(0, "junk"), None);
+        assert_eq!(s.answer(0, r#"{"op":"other"}"#), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,119 @@
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use headroom::hook;
+use serde_json::{Value, json};
+
+const BUILD: &str = r#"{"tool_name":"Bash","tool_input":{"command":"./gradlew build"}}"#;
+
+fn socket(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("headroom-{}-{name}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// Answers with each line in turn and repeats the last one. Returns the requests it got.
+fn serve(path: &Path, answers: Vec<&'static str>) -> Arc<Mutex<Vec<Value>>> {
+    let listener = UnixListener::bind(path).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    std::thread::spawn(move || {
+        for (i, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            requests
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&line).unwrap());
+            let _ = writeln!(stream, "{}", answers[i.min(answers.len() - 1)]);
+        }
+    });
+    seen
+}
+
+fn run(input: &str, path: &Path) -> Option<String> {
+    hook::run(
+        input,
+        path,
+        Duration::from_millis(50),
+        Duration::from_millis(10),
+    )
+}
+
+#[test]
+fn no_service_lets_command_run() {
+    assert_eq!(run(BUILD, &socket("none")), None);
+}
+
+#[test]
+fn silent_service_lets_command_run() {
+    let path = socket("silent");
+    let _listener = UnixListener::bind(&path).unwrap();
+    let start = Instant::now();
+    assert_eq!(run(BUILD, &path), None);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn broken_answer_lets_command_run() {
+    for (name, answer) in [
+        ("text", "what"),
+        ("empty", ""),
+        ("other", r#"{"answer":"maybe"}"#),
+    ] {
+        let path = socket(name);
+        serve(&path, vec![answer]);
+        assert_eq!(run(BUILD, &path), None, "{name}");
+    }
+}
+
+#[test]
+fn waits_then_runs() {
+    let path = socket("waits");
+    let seen = serve(
+        &path,
+        vec![r#"{"answer":"wait","reason":"low"}"#, r#"{"answer":"run"}"#],
+    );
+    assert_eq!(run(BUILD, &path), None);
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0],
+        json!({"op": "ask", "command": "./gradlew build", "attempt": 0})
+    );
+    assert_eq!(seen[1]["attempt"], 1);
+}
+
+#[test]
+fn denies_with_reason() {
+    let path = socket("denies");
+    let seen = serve(&path, vec![r#"{"answer":"wait","reason":"3 GB free"}"#]);
+    let out: Value = serde_json::from_str(&run(BUILD, &path).unwrap()).unwrap();
+    assert_eq!(
+        out,
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "headroom: 3 GB free"
+        }})
+    );
+    assert_eq!(seen.lock().unwrap().last().unwrap()["op"], "refused");
+}
+
+#[test]
+fn bad_input_lets_command_run() {
+    let path = socket("bad");
+    let seen = serve(&path, vec![r#"{"answer":"wait","reason":"low"}"#]);
+    for input in [
+        "",
+        "not json",
+        "{}",
+        r#"{"tool_name":"Read","tool_input":{"command":"x"}}"#,
+    ] {
+        assert_eq!(run(input, &path), None);
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}

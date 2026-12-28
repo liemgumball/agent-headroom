@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::classify::{Verdict, classify_process};
+use super::classify::{Verdict, classify_process, label};
 use super::config::{Class, Config};
 use super::state::State;
 
@@ -167,17 +167,6 @@ pub fn find_new_jobs(cfg: &Config, procs: &[Proc]) -> Vec<NewJob> {
     }
     jobs.sort_by_key(|job| job.root);
     jobs
-}
-
-/// Program name and first argument. Later arguments can hold secrets.
-pub fn label(argv: &[String]) -> String {
-    let program = argv
-        .first()
-        .map_or("", |p| p.rsplit('/').next().unwrap_or(p));
-    match argv.get(1) {
-        Some(arg) => format!("{program} {arg}"),
-        None => program.to_string(),
-    }
 }
 
 #[derive(Default)]

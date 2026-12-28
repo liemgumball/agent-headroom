@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use headroom::core::classify::Verdict;
 use headroom::core::config::Class;
 use headroom::core::jobs::NewJob;
+use headroom::daemon::{Daemon, Settings};
 use headroom::linux::proc::read_stat;
 use headroom::linux::systemd::{ScopeInfo, Systemd};
 
@@ -176,4 +177,150 @@ fn job_that_ends_during_the_move_leaves_no_scope() {
         let units = String::from_utf8_lossy(&units.stdout).into_owned();
         !names.iter().any(|name| units.contains(name))
     });
+}
+
+struct Live {
+    daemon: Daemon,
+    dir: std::path::PathBuf,
+}
+
+impl Live {
+    fn new(name: &str, config: &str, pids: &[u32]) -> Live {
+        let dir = std::env::temp_dir().join(format!("headroom-live-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), config).unwrap();
+        let daemon = Daemon::new(Settings {
+            config: dir.join("config.toml"),
+            log: dir.join("events.jsonl"),
+            slice: SLICE.into(),
+            only: Some(pids.iter().copied().collect()),
+        })
+        .unwrap();
+        Live { daemon, dir }
+    }
+
+    fn events(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.dir.join("events.jsonl")).unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|v| v["event"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn start_marked(program: &str, args: &[&str]) -> Killed {
+    Killed(
+        Command::new(program)
+            .args(args)
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", "1")
+            .spawn()
+            .unwrap(),
+    )
+}
+
+fn start_unmarked(program: &str, args: &[&str]) -> Killed {
+    Killed(
+        Command::new(program)
+            .args(args)
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_PID")
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// Every reading is below this pause limit, and nothing is ever stopped.
+const ALWAYS_PAUSE: &str = "total_cap_gb = 4
+[[commands]]
+match = \"sleep 31\"
+class = \"heavy\"
+[[states.pause.when]]
+available_below_gb = 100000
+[states.stop]
+enabled = false
+";
+
+#[test]
+#[ignore = "needs systemd"]
+fn limits_exceeded_touches_only_the_job() {
+    let marked = start_marked("sleep", &["31"]);
+    let unmarked = start_unmarked("sleep", &["31"]);
+    let before = cgroup(unmarked.0.id());
+    let pids = [marked.0.id(), unmarked.0.id()];
+    let mut live = Live::new("limits", &format!("dry_run = false\n{ALWAYS_PAUSE}"), &pids);
+    live.daemon.tick(0).unwrap();
+    live.daemon.tick(2).unwrap();
+    assert_eq!(live.events(), ["cap", "pause"]);
+    assert_eq!(live.daemon.status()["jobs"][0]["frozen"], true);
+    assert!(cgroup(marked.0.id()).contains(SLICE));
+    assert_eq!(cgroup(unmarked.0.id()), before);
+    let systemd = Systemd::new(SLICE).unwrap();
+    systemd.thaw_all().unwrap();
+    assert!(systemd.scopes().iter().all(|s| !s.frozen));
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn dry_run_touches_nothing() {
+    let marked = start_marked("sleep", &["31"]);
+    let before = cgroup(marked.0.id());
+    let mut live = Live::new("dry", ALWAYS_PAUSE, &[marked.0.id()]);
+    live.daemon.tick(0).unwrap();
+    live.daemon.tick(2).unwrap();
+    assert_eq!(live.events(), ["cap", "pause"]);
+    assert_eq!(cgroup(marked.0.id()), before);
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn restart_adopts_and_thaws() {
+    let child = start("sleep", &["31"]);
+    let systemd = systemd();
+    let scope = systemd.cap(&job(child.0.id(), 200)).unwrap();
+    systemd.freeze(&scope).unwrap();
+    let mut live = Live::new(
+        "restart",
+        "dry_run = false\ntotal_cap_gb = 4",
+        &[child.0.id()],
+    );
+    assert!(!info(&systemd, &scope).unwrap().frozen);
+    live.daemon.tick(0).unwrap();
+    assert_eq!(live.daemon.status()["jobs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn job_with_claude_is_released_and_never_paused() {
+    // The job turns into a process named "claude" after it was capped.
+    let code = "import time; time.sleep(1.5); \
+                open('/proc/self/comm', 'w').write('claude'); time.sleep(30)";
+    let child = start_marked("python3", &["-c", code]);
+    let config = "dry_run = false\ntotal_cap_gb = 4\n[[commands]]\nmatch = \"python3 -c*\"\nclass = \"heavy\"\n\
+                  [states.pause]\nenabled = false\n[states.stop]\nenabled = false";
+    let mut live = Live::new("claude", config, &[child.0.id()]);
+    live.daemon.tick(0).unwrap();
+    assert!(cgroup(child.0.id()).contains(SLICE));
+    sleep(Duration::from_secs(2));
+    live.daemon.tick(2).unwrap();
+    assert!(cgroup(child.0.id()).contains("-released-"));
+    live.daemon.tick(4).unwrap();
+    live.daemon.tick(6).unwrap();
+    let events = live.events();
+    assert_eq!(
+        events.iter().filter(|e| *e == "release").count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| *e == "cap").count(),
+        1,
+        "{events:?}"
+    );
 }
