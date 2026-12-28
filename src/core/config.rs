@@ -64,6 +64,8 @@ struct RawConfig {
     profile: Option<String>,
     dry_run: Option<bool>,
     total_cap_gb: Option<f64>,
+    wait_minutes: Option<u64>,
+    stop_after_minutes: Option<u64>,
     states: RawStates,
     classes: RawClasses,
     commands: Vec<RawCommand>,
@@ -246,13 +248,15 @@ impl Config {
         apply(&mut states.hold, "hold", hold.enabled, hold.when)?;
         apply(&mut states.pause, "pause", pause.enabled, pause.when)?;
         apply(&mut states.stop, "stop", stop.enabled, stop.when)?;
-        if let Some(minutes) = hold.max_wait_minutes {
+        if let Some(minutes) = hold.max_wait_minutes.or(raw.wait_minutes) {
             if minutes > 60 {
-                return Err(format!("max_wait_minutes must be 0 to 60, got {minutes}"));
+                return Err(format!(
+                    "wait_minutes and max_wait_minutes must be 0 to 60, got {minutes}"
+                ));
             }
             states.max_wait_minutes = minutes;
         }
-        if let Some(minutes) = stop.max_frozen_minutes {
+        if let Some(minutes) = stop.max_frozen_minutes.or(raw.stop_after_minutes) {
             states.max_frozen_minutes = minutes;
         }
         let commands = raw
@@ -365,6 +369,21 @@ mod tests {
         let error = Config::parse("[states.hold]\nmax_wait_minutes = 61").unwrap_err();
         assert!(error.contains("max_wait_minutes"), "{error}");
         assert!(Config::parse("[states.pause]\nmax_wait_minutes = 5").is_err());
+    }
+
+    #[test]
+    fn simple_times_and_detailed_ones_win() {
+        let times = |text: &str| {
+            let states = Config::parse(text).unwrap().states;
+            (states.max_wait_minutes, states.max_frozen_minutes)
+        };
+        let simple = "wait_minutes = 3\nstop_after_minutes = 20\n";
+        assert_eq!(times(simple), (3, 20));
+        let detailed =
+            "[states.hold]\nmax_wait_minutes = 4\n[states.stop]\nmax_frozen_minutes = 30";
+        assert_eq!(times(&format!("{simple}{detailed}")), (4, 30));
+        let error = Config::parse("wait_minutes = 61").unwrap_err();
+        assert!(error.contains("wait_minutes"), "{error}");
     }
 
     #[test]

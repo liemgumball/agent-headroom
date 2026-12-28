@@ -52,6 +52,8 @@ Then set `dry_run = false` in the config and restart the service.
 dry_run = true         # false turns headroom on
 profile = "balanced"   # relaxed, balanced or strict
 total_cap_gb = 20      # all jobs together
+wait_minutes = 5       # 0 to 60, how long a command waits before it is refused
+stop_after_minutes = 10  # how long a job stays paused before it is stopped
 
 [classes.heavy]
 expected_gb = 6
@@ -70,10 +72,10 @@ swap_over_percent = 75
 available_below_gb = 6
 
 [states.hold]
-max_wait_minutes = 5     # 0 to 60, how long a command waits before it is refused
+max_wait_minutes = 5     # same as wait_minutes, and wins if both are set
 
 [states.stop]
-max_frozen_minutes = 10  # how long a job stays paused before it is stopped
+max_frozen_minutes = 10  # same as stop_after_minutes, and wins if both are set
 # enabled = false        # never stop a job
 ```
 

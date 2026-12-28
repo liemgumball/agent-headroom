@@ -222,11 +222,15 @@ The conditions below are the `balanced` profile, which is the default. The user 
 
 The user can choose a profile, write detailed rules, or combine both. Everything is in `~/.config/headroom/config.toml`.
 
-**Simple: choose a profile.** One line is enough:
+**Simple: choose a profile.** One line is enough. The two times are optional:
 
 ```toml
 profile = "strict"
+wait_minutes = 5         # how long a command waits before it is refused
+stop_after_minutes = 10  # how long a job stays paused before it is stopped
 ```
+
+The detailed settings `max_wait_minutes` and `max_frozen_minutes` win over these two.
 
 | Profile | Use when | Hold | Pause | Stop |
 |---|---|---|---|---|
