@@ -186,9 +186,22 @@ pub fn command_label(cfg: &Config, command: &str) -> String {
     label(&heaviest_segment(cfg, command).1)
 }
 
+pub const GRADLE_DAEMON: &str = "Gradle daemon";
+/// The small `gradlew` process that waits while a daemon does the build.
+pub const GRADLE_STARTER: &str = "Gradle starter";
+
 /// Program name and first argument, without parts that can hold secrets.
 pub fn label<S: AsRef<str>>(argv: &[S]) -> String {
     let program = argv.first().map_or("", |p| file_name(p.as_ref()));
+    if program == "java" {
+        let has = |end: &str| argv.iter().any(|a| a.as_ref().ends_with(end));
+        if has(".GradleDaemon") {
+            return GRADLE_DAEMON.to_string();
+        }
+        if has("gradle-wrapper.jar") {
+            return GRADLE_STARTER.to_string();
+        }
+    }
     let argument = argv.get(1).map_or("", |a| a.as_ref());
     let argument = argument.split('=').next().unwrap_or("");
     let short_option = argument.starts_with('-') && !argument.starts_with("--");
@@ -333,6 +346,28 @@ mod tests {
         assert_eq!(
             command_label(&cfg, "cd app && ./gradlew build -x"),
             "gradlew build"
+        );
+    }
+
+    #[test]
+    fn gradle_processes_have_names() {
+        let daemon = [
+            "/jdk/bin/java",
+            "-Xmx2g",
+            "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+        ];
+        assert_eq!(label(&daemon), "Gradle daemon");
+        let starter = [
+            "java",
+            "-Xmx64m",
+            "-jar",
+            "/a/gradle/wrapper/gradle-wrapper.jar",
+            "build",
+        ];
+        assert_eq!(label(&starter), "Gradle starter");
+        assert_eq!(
+            label(&["vim", "gradle-wrapper.jar"]),
+            "vim gradle-wrapper.jar"
         );
     }
 

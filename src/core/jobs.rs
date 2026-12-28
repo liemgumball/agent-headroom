@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::classify::{Verdict, classify_process, label};
+use super::classify::{GRADLE_DAEMON, Verdict, classify_process, label};
 use super::config::{Class, Config};
 use super::state::State;
 
@@ -137,7 +137,11 @@ pub fn find_new_jobs(cfg: &Config, procs: &[Proc]) -> Vec<NewJob> {
             .map(|pid| (*pid, candidates[pid].0.start))
             .collect(),
         verdict,
-        label: label(&candidates[&root].0.argv),
+        label: pids
+            .iter()
+            .map(|pid| label(&candidates[pid].0.argv))
+            .find(|name| name == GRADLE_DAEMON)
+            .unwrap_or_else(|| label(&candidates[&root].0.argv)),
     };
 
     let mut named_roots = HashSet::new();
@@ -289,6 +293,14 @@ mod tests {
         assert_eq!((jobs[0].root, pids(&jobs[0])), (12, vec![12, 13]));
         assert_eq!(jobs[0].verdict.class, Class::Heavy);
         assert_eq!(jobs[0].label, "java");
+    }
+
+    #[test]
+    fn job_with_a_gradle_daemon_is_named_after_it() {
+        let starter = p(20, 1, "java -jar gradle-wrapper.jar", 80, M);
+        let daemon = p(21, 20, "java x.GradleDaemon", 80, M);
+        assert_eq!(find(&[starter.clone(), daemon])[0].label, "Gradle daemon");
+        assert_eq!(find(&[starter])[0].label, "Gradle starter");
     }
 
     #[test]

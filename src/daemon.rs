@@ -11,7 +11,9 @@ use std::{env, fs};
 use serde_json::{Value, json};
 
 use crate::core::admission::{Admissions, Answer, JobUse};
-use crate::core::classify::{classify_command, command_label, label};
+use crate::core::classify::{
+    GRADLE_DAEMON, GRADLE_STARTER, Verdict, classify_command, command_label, label,
+};
 use crate::core::config::{Class, Config};
 use crate::core::jobs::{Action, Job, Policy, find_new_jobs, is_claude, scopes_with_claude};
 use crate::core::state::{Reading, State, StateTracker, skipped_rules};
@@ -305,19 +307,13 @@ impl Daemon {
             let mut shared = lock(&self.shared);
             for (scope, job) in found {
                 if shared.jobs.contains_key(&scope) {
+                    if job.label == GRADLE_DAEMON {
+                        shared.name_gradle_daemon(&scope);
+                    }
                     continue;
                 }
-                let fields = json!({"job": job.label, "class": format!("{:?}", job.verdict.class),
-                    "cap_mb": job.verdict.cap_mb, "processes": job.members.len()});
-                shared.event("cap", fields);
-                let tracked = new_tracked(
-                    &scope,
-                    job.label,
-                    job.verdict.class,
-                    now_s,
-                    job.verdict.cap_mb,
-                );
-                shared.jobs.insert(scope, tracked);
+                let Verdict { class, cap_mb, .. } = job.verdict;
+                shared.add_job(&scope, &job.label, class, now_s, cap_mb);
             }
             for info in &infos {
                 // a scope from before a restart
@@ -341,6 +337,11 @@ impl Daemon {
                     let mut tracked = new_tracked(&info.scope, name, class, now_s, cap_mb);
                     tracked.oom_kills = info.oom_kills;
                     shared.jobs.insert(info.scope.clone(), tracked);
+                }
+            }
+            for proc in procs.iter().filter(|p| label(&p.argv) == GRADLE_DAEMON) {
+                if let Some(scope) = &proc.scope {
+                    shared.name_gradle_daemon(scope);
                 }
             }
             shared.update_jobs(now_s, &infos);
@@ -446,16 +447,42 @@ fn new_tracked(scope: &str, label: String, class: Class, now_s: u64, cap_mb: u64
 }
 
 impl Shared {
+    fn add_job(&mut self, scope: &str, label: &str, class: Class, now_s: u64, cap_mb: u64) {
+        let tracked = new_tracked(scope, label.to_string(), class, now_s, cap_mb);
+        self.jobs.insert(scope.to_string(), tracked);
+        if label != GRADLE_STARTER {
+            self.log_cap(scope);
+        }
+    }
+
+    /// A new Gradle daemon begins inside the group of its starter.
+    fn name_gradle_daemon(&mut self, scope: &str) {
+        if let Some(tracked) = self.jobs.get_mut(scope)
+            && tracked.job.label == GRADLE_STARTER
+        {
+            tracked.job.label = GRADLE_DAEMON.to_string();
+            self.log_cap(scope);
+        }
+    }
+
+    fn log_cap(&mut self, scope: &str) {
+        if let Some(Tracked { job, cap_mb, .. }) = self.jobs.get(scope) {
+            let class = format!("{:?}", job.class);
+            let fields = json!({"job": job.label, "class": class, "cap_mb": cap_mb});
+            self.event("cap", fields);
+        }
+    }
+
     fn update_jobs(&mut self, now_s: u64, infos: &[ScopeInfo]) {
         let dry_run = self.cfg.dry_run;
         let mut events = Vec::new();
         self.jobs.retain(|scope, tracked| {
             let job = &mut tracked.job;
             let Some(info) = infos.iter().find(|info| info.scope == *scope) else {
-                events.push((
-                    "job_end",
-                    json!({"job": job.label, "peak_mb": tracked.peak_mb}),
-                ));
+                if job.label != GRADLE_STARTER {
+                    let fields = json!({"job": job.label, "peak_mb": tracked.peak_mb});
+                    events.push(("job_end", fields));
+                }
                 return false;
             };
             job.used_mb = info.used_mb;
@@ -594,6 +621,41 @@ mod tests {
         assert_eq!(s.cfg, Config::default());
         assert!(s.config_error.unwrap().contains("fast"));
         assert_eq!(events(&dir)[0]["event"], "config_error");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gradle_starter_is_a_job_without_events() {
+        let (mut s, dir) = shared("starter", "");
+        s.add_job("a.scope", "Gradle starter", Class::Heavy, 0, 100);
+        s.add_job("b.scope", "Gradle starter", Class::Heavy, 0, 100);
+        s.add_job("c.scope", "java x", Class::Heavy, 0, 100);
+        assert_eq!(s.jobs.len(), 3);
+        // the starter of a new daemon shares its group
+        s.name_gradle_daemon("b.scope");
+        s.name_gradle_daemon("b.scope");
+        s.name_gradle_daemon("c.scope");
+        s.update_jobs(2, &[]);
+        let mut log: Vec<String> = events(&dir)
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {}",
+                    e["event"].as_str().unwrap(),
+                    e["job"].as_str().unwrap()
+                )
+            })
+            .collect();
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "cap Gradle daemon",
+                "cap java x",
+                "job_end Gradle daemon",
+                "job_end java x"
+            ]
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
