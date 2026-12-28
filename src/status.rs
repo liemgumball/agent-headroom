@@ -132,6 +132,10 @@ pub fn check(path: &Path, reading: &Reading) -> Result<String, String> {
         rules_text("hold", &states.hold),
         rules_text("pause", &states.pause),
         rules_text("stop", &states.stop),
+        format!(
+            "wait up to {} min before a command is refused",
+            states.max_wait_minutes
+        ),
         format!("stop a job after {} min paused", states.max_frozen_minutes),
         class("medium", cfg.medium),
         class("heavy", cfg.heavy),
@@ -221,6 +225,7 @@ mod tests {
             "swap over 70% and under 10.0 GB",
             "CPU over 85°C for 30 s",
             "stop: off",
+            "wait up to 5 min",
             "state now: Pause",
         ] {
             assert!(text.contains(part), "{part} not in\n{text}");

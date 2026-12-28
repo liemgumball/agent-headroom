@@ -6,7 +6,7 @@ Linux only for now. It needs systemd and cgroup v2.
 
 ## How it works
 
-- **Hook:** before each Bash command, `headroom hook` asks the service if the command fits in memory. If not, it waits up to 5 minutes, then refuses with a reason. If the service does not answer, the command runs.
+- **Hook:** before each Bash command, `headroom hook` asks the service if the command fits in memory. If not, it waits up to 5 minutes (you can change this), then refuses with a reason. If the service does not answer, the command runs.
 - **Service:** every 2 seconds, `headroom daemon` finds heavy jobs started by an agent and moves them into a group with a memory cap. If memory gets low, it pauses or stops the newest job.
 
 It never touches Claude, MCP servers, or programs that an agent did not start.
@@ -69,9 +69,15 @@ expected_gb = 5
 swap_over_percent = 75
 available_below_gb = 6
 
+[states.hold]
+max_wait_minutes = 5     # 0 to 60, how long a command waits before it is refused
+
 [states.stop]
-enabled = false
+max_frozen_minutes = 10  # how long a job stays paused before it is stopped
+# enabled = false        # never stop a job
 ```
+
+For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settings.json`. It is in seconds and must be 30 or more above the wait. Otherwise Claude Code gives up on the hook first and the command runs.
 
 `headroom config check` prints the final rules and the state that applies now.
 

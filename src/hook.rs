@@ -45,6 +45,7 @@ pub fn request(socket: &Path, body: &Value) -> io::Result<Value> {
 
 /// Returns the refusal for Claude Code, or `None` to let the command run.
 /// Every problem with the input or the service lets the command run.
+/// `limit` is used when the service does not say how long to wait.
 pub fn run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Option<String> {
     let input: Value = serde_json::from_str(input).ok()?;
     if input["tool_name"] != "Bash" {
@@ -58,6 +59,9 @@ pub fn run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Opti
         if answer["answer"] != "wait" {
             return None;
         }
+        let limit = answer["max_wait_s"]
+            .as_u64()
+            .map_or(limit, Duration::from_secs);
         if start.elapsed() + retry <= limit {
             sleep(retry);
             continue;

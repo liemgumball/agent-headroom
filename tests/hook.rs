@@ -132,3 +132,17 @@ fn stuck_request_ends_at_the_deadline() {
         2
     );
 }
+
+#[test]
+fn service_sets_the_waiting_time() {
+    let path = socket("limit");
+    let seen = serve(
+        &path,
+        vec![r#"{"answer":"wait","reason":"low","max_wait_s":0}"#],
+    );
+    let start = Instant::now();
+    let (long, retry) = (Duration::from_secs(5), Duration::from_millis(500));
+    assert!(hook::run(BUILD, &path, long, retry).is_some());
+    assert!(start.elapsed() < Duration::from_millis(400));
+    assert_eq!(seen.lock().unwrap().len(), 2, "one ask and one refused");
+}

@@ -167,7 +167,7 @@ User rules are checked before the built-in rules. The log records the measured m
 1. Read the hook JSON from stdin.
 2. Find the class. For `light` and `unknown`, exit 0 with no output.
 3. Otherwise ask the service through a Unix socket in `$XDG_RUNTIME_DIR`.
-4. If the service says wait, ask again every 5 seconds for up to 5 minutes.
+4. If the service says wait, ask again every 5 seconds for up to `max_wait_minutes` (default 5).
 5. If the limit is still exceeded, return `permissionDecision: "deny"` with a reason, for example: "3 GB free. Stop a dev server or retry later."
 
 The hook never returns `allow` and never changes the command. If the service does not answer, the hook lets the command through. The hook timeout in `settings.json` is 330 seconds.
@@ -270,6 +270,7 @@ enabled = false
 | `temp_over_c` | `when` | CPU package temperature is above this value |
 | `for_seconds` | `when` | The block must stay true for this long. Default 0 |
 | `enabled` | state | `false` turns the state off |
+| `max_wait_minutes` | `states.hold` | Refuse a command after it has waited this long, 0 to 60. Default 5. Above 5, the hook timeout in `settings.json` must be raised too |
 | `max_frozen_minutes` | `states.stop` | Stop a job after it has been frozen this long. Default 10 |
 
 The states and their actions are fixed: `hold`, `pause` and `stop`. If several states match, the most severe one wins: stop, then pause, then hold. The rules in "Must never happen" cannot be configured.

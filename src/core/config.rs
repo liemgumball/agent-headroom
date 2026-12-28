@@ -28,6 +28,8 @@ pub struct States {
     pub hold: StateRules,
     pub pause: StateRules,
     pub stop: StateRules,
+    /// How long a command waits for memory before it is refused.
+    pub max_wait_minutes: u64,
     pub max_frozen_minutes: u64,
 }
 
@@ -70,9 +72,17 @@ struct RawConfig {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct RawStates {
-    hold: RawState,
+    hold: RawHold,
     pause: RawState,
     stop: RawStop,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawHold {
+    enabled: Option<bool>,
+    when: Vec<RawWhen>,
+    max_wait_minutes: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -184,6 +194,7 @@ fn profile_states(name: &str) -> Result<States, String> {
             for_seconds: 30,
             ..below(stop_gb)
         }]),
+        max_wait_minutes: 5,
         max_frozen_minutes: 10,
     })
 }
@@ -235,6 +246,12 @@ impl Config {
         apply(&mut states.hold, "hold", hold.enabled, hold.when)?;
         apply(&mut states.pause, "pause", pause.enabled, pause.when)?;
         apply(&mut states.stop, "stop", stop.enabled, stop.when)?;
+        if let Some(minutes) = hold.max_wait_minutes {
+            if minutes > 60 {
+                return Err(format!("max_wait_minutes must be 0 to 60, got {minutes}"));
+            }
+            states.max_wait_minutes = minutes;
+        }
         if let Some(minutes) = stop.max_frozen_minutes {
             states.max_frozen_minutes = minutes;
         }
@@ -330,6 +347,24 @@ mod tests {
         assert!(c.states.hold.enabled && c.states.pause.enabled);
         assert!(!c.states.stop.enabled);
         assert_eq!(c.states.stop.when, Config::default().states.stop.when);
+    }
+
+    #[test]
+    fn wait_and_stop_times() {
+        assert_eq!(Config::default().states.max_wait_minutes, 5);
+        let states = Config::parse(
+            "[states.hold]\nmax_wait_minutes = 0\n[states.stop]\nmax_frozen_minutes = 20",
+        )
+        .unwrap()
+        .states;
+        assert_eq!(
+            (states.max_wait_minutes, states.max_frozen_minutes),
+            (0, 20)
+        );
+        assert_eq!(states.hold.when, Config::default().states.hold.when);
+        let error = Config::parse("[states.hold]\nmax_wait_minutes = 61").unwrap_err();
+        assert!(error.contains("max_wait_minutes"), "{error}");
+        assert!(Config::parse("[states.pause]\nmax_wait_minutes = 5").is_err());
     }
 
     #[test]

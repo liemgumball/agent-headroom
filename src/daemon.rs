@@ -154,7 +154,8 @@ impl Shared {
         if self.cfg.dry_run {
             return run;
         }
-        json!({"answer": "wait", "reason": reason})
+        let max_wait_s = self.cfg.states.max_wait_minutes * 60;
+        json!({"answer": "wait", "reason": reason, "max_wait_s": max_wait_s})
     }
 
     fn status(&self) -> Value {
@@ -587,9 +588,13 @@ mod tests {
 
     #[test]
     fn live_service_holds_and_logs_once() {
-        let (mut s, dir) = shared("live", "dry_run = false");
+        let (mut s, dir) = shared(
+            "live",
+            "dry_run = false\n[states.hold]\nmax_wait_minutes = 2",
+        );
         let answer = s.answer(5, ASK).unwrap();
         assert_eq!(answer["answer"], "wait");
+        assert_eq!(answer["max_wait_s"], 120);
         assert!(answer["reason"].as_str().unwrap().contains("4.9 GB free"));
         s.answer(10, &ASK.replace(":0}", ":1}"));
         let log = events(&dir);
