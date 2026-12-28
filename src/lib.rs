@@ -6,3 +6,4 @@ pub mod daemon;
 pub mod events;
 pub mod hook;
 pub mod linux;
+pub mod status;

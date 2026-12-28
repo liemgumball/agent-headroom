@@ -1,0 +1,103 @@
+# headroom
+
+Keeps Claude Code and Claude Desktop alive during long runs. When a job started by an agent uses too much memory, the job is held, capped, paused or stopped, and Claude keeps running.
+
+Linux only for now. It needs systemd and cgroup v2.
+
+## How it works
+
+- **Hook:** before each Bash command, `headroom hook` asks the service if the command fits in memory. If not, it waits up to 5 minutes, then refuses with a reason. If the service does not answer, the command runs.
+- **Service:** every 2 seconds, `headroom daemon` finds heavy jobs started by an agent and moves them into a group with a memory cap. If memory gets low, it pauses or stops the newest job.
+
+It never touches Claude, MCP servers, or programs that an agent did not start.
+
+## Install
+
+```bash
+cargo build --release -j 2
+```
+
+```bash
+install -D target/release/headroom ~/.local/bin/headroom && install -Dm644 packaging/headroom.service ~/.config/systemd/user/headroom.service
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now headroom
+```
+
+Then add the hook to `~/.claude/settings.json`, next to the existing `PreToolUse` entries. Use the full path of your home folder:
+
+```json
+{
+  "matcher": "Bash",
+  "hooks": [{ "type": "command", "command": "/home/you/.local/bin/headroom hook", "timeout": 330 }]
+}
+```
+
+## Dry run
+
+headroom starts in dry-run mode: it only logs what it would do. Look at it for a few days:
+
+```bash
+headroom status
+```
+
+Then set `dry_run = false` in the config and restart the service.
+
+## Config
+
+`~/.config/headroom/config.toml`. All settings are optional. Restart the service after a change: `systemctl --user restart headroom`.
+
+```toml
+dry_run = false
+profile = "balanced"   # relaxed, balanced or strict
+total_cap_gb = 20      # all jobs together
+
+[classes.heavy]
+expected_gb = 6
+cap_gb = 10
+
+# Your own rules for commands. The first match wins.
+[[commands]]
+match = "./scripts/import-data.sh*"
+class = "heavy"        # light, unknown, medium or heavy
+expected_gb = 5
+
+# Your own rules for a state replace those of the profile.
+# Conditions in one block: all must be true. Several blocks: one is enough.
+[[states.pause.when]]
+swap_over_percent = 75
+available_below_gb = 6
+
+[states.stop]
+enabled = false
+```
+
+`headroom config check` prints the final rules and the state that applies now.
+
+The log is `~/.local/state/headroom/events.jsonl`.
+
+## Limits
+
+- A job can use memory freely for up to 2 seconds before it is capped.
+- Docker containers are not capped. The hook only checks if there is enough memory to start them.
+- Stopping a shared Gradle daemon stops the builds of all sessions that use it.
+- GNOME shows "Application Stopped" when a job reaches its cap, even if the machine has enough memory.
+
+## Remove
+
+Remove the hook from `~/.claude/settings.json`, then:
+
+```bash
+systemctl --user disable --now headroom && rm ~/.local/bin/headroom ~/.config/systemd/user/headroom.service
+```
+
+## Tests
+
+```bash
+cargo test -j 2 -- --test-threads=2
+```
+
+```bash
+cargo test -j 2 --test systemd -- --ignored --test-threads=1
+```
