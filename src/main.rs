@@ -1,7 +1,7 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use std::{env, fs};
 
 use headroom::daemon::{self, Settings};
@@ -9,7 +9,8 @@ use headroom::linux::proc::Machine;
 use headroom::{hook, status};
 use serde_json::json;
 
-const USAGE: &str = "usage: headroom daemon | hook | status | config check";
+const USAGE: &str = "usage: headroom daemon | hook | status | log | config check";
+const EVENTS_SHOWN: usize = 1000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -22,6 +23,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["status"] => show_status(),
+        ["log"] => {
+            show_log();
+            Ok(())
+        }
         ["config", "check"] => check_config(),
         _ => {
             eprintln!("{USAGE}");
@@ -57,12 +62,26 @@ fn show_status() -> Result<(), String> {
     let socket = hook::socket_path().ok_or("XDG_RUNTIME_DIR is not set")?;
     let answer = hook::request(&socket, &json!({"op": "status"}))
         .map_err(|e| format!("headroom is not running: {e}"))?;
-    let events = fs::read_to_string(Settings::from_env().log).unwrap_or_default();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    println!("{}", status::render(&answer, &events, now));
+    println!("{}", status::render(&answer, &read_events()));
     Ok(())
+}
+
+/// The older half of the log first, if there is one.
+fn read_events() -> String {
+    let path = Settings::from_env().log;
+    let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+    read(&path.with_extension("jsonl.1")) + &read(&path)
+}
+
+fn show_log() {
+    let lines = status::log(&read_events(), EVENTS_SHOWN);
+    let text = if lines.is_empty() {
+        "no events yet".to_string()
+    } else {
+        lines.join("\n")
+    };
+    // `headroom log | head` closes the pipe early
+    let _ = writeln!(io::stdout(), "{text}");
 }
 
 fn check_config() -> Result<(), String> {

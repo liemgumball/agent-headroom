@@ -1,4 +1,6 @@
+use std::io::{self, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -12,8 +14,127 @@ fn gb(mb: &Value) -> String {
     format!("{:.1}", mb.as_f64().unwrap_or(0.0) / 1024.0)
 }
 
+/// Local "Mon 28 Dec|17:24:05" for each time. The standard library knows no time zones.
+fn local_times(times: &[u64]) -> io::Result<Vec<String>> {
+    let mut date = Command::new("date")
+        .args(["-f", "-", "+%a %-d %b %Y|%H:%M:%S"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input: String = times.iter().map(|t| format!("@{t}\n")).collect();
+    if let Some(mut stdin) = date.stdin.take() {
+        // shortcut: written in one go, so keep it under the 64 KB of a pipe (about 5000 times)
+        stdin.write_all(input.as_bytes())?;
+    }
+    let out = String::from_utf8_lossy(&date.wait_with_output()?.stdout).into_owned();
+    Ok(out.lines().map(str::to_string).collect())
+}
+
+/// "node /long/path/vitest.mjs" becomes "node vitest.mjs".
+fn short_job(job: &Value) -> String {
+    let words = job.as_str().unwrap_or("").split(' ');
+    let short = words.map(|word| match word.rsplit_once('/') {
+        Some((_, name)) if word.starts_with('/') && !name.is_empty() => name,
+        _ => word,
+    });
+    short.collect::<Vec<_>>().join(" ")
+}
+
+/// What happened, and the details.
+fn describe(event: &Value) -> (String, String) {
+    let name = event["event"].as_str().unwrap_or("");
+    let dry = event["dry_run"] == true;
+    let action = |done: &str, plan: &str| if dry { plan } else { done }.to_string();
+    let free = || format!("{} GB free", gb(&event["machine"]["available_mb"]));
+    let reason = || {
+        let reason = event["reason"].as_str().unwrap_or("");
+        reason.split(". ").next().unwrap_or("").to_string()
+    };
+    let (what, mut details) = match name {
+        "cap" => {
+            let limit = action("limited to", "would limit to");
+            (
+                "job found".into(),
+                format!("{limit} {} GB", gb(&event["cap_mb"])),
+            )
+        }
+        "cap_failed" => ("limit failed".into(), String::new()),
+        "job_end" => (
+            "job ended".into(),
+            format!("used up to {} GB", gb(&event["peak_mb"])),
+        ),
+        "hold" => (action("command waited", "command would wait"), reason()),
+        "refused" => ("command refused".into(), reason()),
+        "pause" => (action("paused", "would pause"), free()),
+        "resume" => (action("continued", "would continue"), free()),
+        "stop" => (action("stopped", "would stop"), free()),
+        "kill" => (action("force-stopped", "would force-stop"), free()),
+        "oom_kill" => (
+            "over its limit".into(),
+            format!("Linux killed a process, limit {} GB", gb(&event["cap_mb"])),
+        ),
+        "release" => ("limit removed".into(), "Claude runs inside this job".into()),
+        "claude_ended" => ("Claude ended".into(), free()),
+        "config_changed" => ("config changed".into(), String::new()),
+        "config_error" => ("config invalid".into(), String::new()),
+        other => (other.to_string(), String::new()),
+    };
+    if let Some(error) = event["error"].as_str() {
+        let separator = if details.is_empty() { "" } else { ", " };
+        details += &format!("{separator}failed: {error}");
+    }
+    (what, details)
+}
+
+/// The last events in plain words, with a heading for each day.
+pub fn log(events: &str, max: usize) -> Vec<String> {
+    let mut events: Vec<Value> = events
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .take(max)
+        .collect();
+    events.reverse();
+    if events.is_empty() {
+        return Vec::new();
+    }
+    let seconds: Vec<u64> = events
+        .iter()
+        .map(|e| e["time"].as_u64().unwrap_or(0))
+        .collect();
+    let times = local_times(&seconds).unwrap_or_default();
+    let rows: Vec<(String, String, String)> = events
+        .iter()
+        .map(|event| {
+            let (what, details) = describe(event);
+            (what, short_job(&event["job"]), details)
+        })
+        .collect();
+    let what_width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+    let job_width = rows
+        .iter()
+        .map(|r| r.1.chars().count().min(32))
+        .max()
+        .unwrap_or(0);
+    let (mut out, mut last_day) = (Vec::new(), "");
+    for (i, (what, job, details)) in rows.iter().enumerate() {
+        let (day, clock) = times
+            .get(i)
+            .and_then(|t| t.split_once('|'))
+            .unwrap_or(("", "?"));
+        if day != last_day {
+            out.push(day.to_string());
+            last_day = day;
+        }
+        let line = format!("  {clock}  {what:what_width$}  {job:job_width$}  {details}");
+        out.push(line.trim_end().to_string());
+    }
+    out
+}
+
 /// The text of `headroom status`. `events` is the content of the event log.
-pub fn render(status: &Value, events: &str, now: u64) -> String {
+pub fn render(status: &Value, events: &str) -> String {
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
     let mut out = Vec::new();
     if status["dry_run"] == true {
@@ -53,7 +174,7 @@ pub fn render(status: &Value, events: &str, now: u64) -> String {
         };
         out.push(format!(
             "  {}  {}  {} of {} GB  {state}",
-            text(&job["job"]),
+            short_job(&job["job"]),
             text(&job["class"]),
             gb(&job["used_mb"]),
             gb(&job["cap_mb"])
@@ -64,18 +185,7 @@ pub fn render(status: &Value, events: &str, now: u64) -> String {
     }
 
     out.push("\nlast events:".to_string());
-    let events: Vec<Value> = events
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .take(EVENTS_SHOWN)
-        .collect();
-    for event in events.iter().rev() {
-        let minutes = now.saturating_sub(event["time"].as_u64().unwrap_or(now)) / 60;
-        let details = ["event", "job", "reason", "error"].map(|key| text(&event[key]));
-        let details: Vec<String> = details.into_iter().filter(|d| !d.is_empty()).collect();
-        out.push(format!("  {minutes} min ago  {}", details.join("  ")));
-    }
+    out.extend(log(events, EVENTS_SHOWN));
     out.join("\n")
 }
 
@@ -168,16 +278,16 @@ mod tests {
 
     #[test]
     fn status_shows_dry_run_first() {
-        let text = render(&status(true), "", 0);
+        let text = render(&status(true), "");
         assert!(text.starts_with("DRY RUN: nothing is capped, paused or stopped\n"));
-        assert!(!render(&status(false), "", 0).contains("DRY RUN"));
+        assert!(!render(&status(false), "").contains("DRY RUN"));
     }
 
     #[test]
     fn status_shows_machine_jobs_and_events() {
         let events = "{\"time\":880,\"event\":\"cap\",\"job\":\"java x\"}\nbroken\n\
                       {\"time\":940,\"event\":\"hold\",\"job\":\"tsc -p\",\"reason\":\"low\"}\n";
-        let text = render(&status(false), events, 1000);
+        let text = render(&status(false), events);
         for part in [
             "Hold",
             "5.0 GB",
@@ -185,18 +295,64 @@ mod tests {
             "java GradleDaemon",
             "3.0 of 10.0 GB",
             "paused",
-            "2 min ago  cap  java x",
-            "1 min ago  hold  tsc -p  low",
+            "job found",
+            "command waited",
         ] {
             assert!(text.contains(part), "{part} not in\n{text}");
         }
     }
 
     #[test]
+    fn log_uses_plain_words() {
+        let path = "/home/me/repo/node_modules/vitest/vitest.mjs";
+        let events = [
+            json!({"time": 1, "event": "cap", "job": format!("node {path}"), "cap_mb": 4096, "dry_run": true}),
+            json!({"time": 2, "event": "job_end", "job": "node x", "peak_mb": 1536}),
+            json!({"time": 3, "event": "hold", "job": "tsc", "dry_run": true,
+                "reason": "4.5 GB free, this job needs about 2.0 GB. Retry later."}),
+            json!({"time": 4, "event": "pause", "job": "java", "dry_run": true, "machine": {"available_mb": 3072}}),
+            json!({"time": 5, "event": "pause", "job": "java", "error": "gone", "machine": {"available_mb": 3072}}),
+            json!({"time": 6, "event": "claude_ended", "group": "a.scope", "machine": {"available_mb": 512}}),
+            json!({"time": 7, "event": "brand_new", "job": "x"}),
+        ];
+        let text = events.map(|e| e.to_string()).join("\n");
+        let lines = log(&text, 100);
+        let words: Vec<String> = lines[1..]
+            .iter()
+            .map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "job found node vitest.mjs would limit to 4.0 GB",
+                "job ended node x used up to 1.5 GB",
+                "command would wait tsc 4.5 GB free, this job needs about 2.0 GB",
+                "would pause java 3.0 GB free",
+                "paused java 3.0 GB free, failed: gone",
+                "Claude ended 0.5 GB free",
+                "brand_new x",
+            ]
+        );
+        assert_eq!(log(&text, 2).len(), 3, "one day and the last two events");
+    }
+
+    #[test]
+    fn log_has_one_heading_per_day_and_clock_times() {
+        let day = 86_400;
+        let events = [day * 10, day * 10 + 60, day * 12]
+            .map(|t| json!({"time": t, "event": "config_changed"}).to_string());
+        let lines = log(&events.join("\n"), 100);
+        assert_eq!(lines.iter().filter(|l| l.ends_with("Jan 1970")).count(), 2);
+        let clock = lines[1].split_whitespace().next().unwrap();
+        assert_eq!((clock.len(), clock.matches(':').count()), (8, 2), "{clock}");
+        assert!(log("", 10).is_empty());
+    }
+
+    #[test]
     fn status_lists_skipped_rules_and_config_error() {
         let mut value = status(false);
         value["config_error"] = "unknown profile".into();
-        let text = render(&value, "", 0);
+        let text = render(&value, "");
         assert!(text.contains("skipped rule: hold: no CPU temperature"));
         assert!(text.contains("invalid config file, not used: unknown profile"));
     }

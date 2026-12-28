@@ -83,7 +83,7 @@ For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settin
 
 `headroom config check` prints the final rules and the state that applies now.
 
-The log is `~/.local/state/headroom/events.jsonl`.
+`headroom log` shows the last 1000 events in plain words. The raw log, with all details, is `~/.local/state/headroom/events.jsonl`.
 
 ## Limits
 

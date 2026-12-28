@@ -75,6 +75,7 @@ One binary, `headroom`, with four commands:
 | `headroom daemon` | The service. Runs as a systemd user service with `Restart=always` |
 | `headroom hook` | Called by Claude Code before each Bash command (`PreToolUse`) |
 | `headroom status` | Shows machine state, guarded jobs and recent events |
+| `headroom log` | Shows the last 1000 events in plain words, grouped by day |
 | `headroom config check` | Validates the config, prints the final rules and the current state |
 
 ### Platforms
