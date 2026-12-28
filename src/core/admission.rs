@@ -40,10 +40,11 @@ impl Admissions {
             let age = now_s.saturating_sub(*at);
             age <= APPEAR_S || age <= RESERVE_S && jobs.iter().any(|job| job.first_seen_s >= *at)
         });
+        let reserved_mb = self.reserved_mb(jobs);
         let forecast = Reading {
             available_mb: reading
                 .available_mb
-                .saturating_sub(self.reserved_mb(jobs) + verdict.expected_mb),
+                .saturating_sub(reserved_mb + verdict.expected_mb),
             ..*reading
         };
         // Swap often stays full long after memory is free again, so swap rules only
@@ -76,10 +77,18 @@ impl Admissions {
             .then_some(reading.swap_used_percent)
             .flatten()
             .map_or_else(String::new, |used| format!(" and swap is {used:.0}% full"));
+        let kept = if reserved_mb >= 100 {
+            format!(
+                ", {:.1} GB kept for other jobs",
+                reserved_mb as f64 / 1024.0
+            )
+        } else {
+            String::new()
+        };
         let reason = match reading.temp_c {
             Some(temp) if fits && too_hot => format!("CPU is at {temp:.0}°C. Retry later."),
             _ => format!(
-                "{:.1} GB free{swap}, this job needs about {:.1} GB. Stop a dev server or retry later.",
+                "{:.1} GB free{swap}{kept}, this job needs about {:.1} GB. Stop a dev server or retry later.",
                 reading.available_mb as f64 / 1024.0,
                 verdict.expected_mb as f64 / 1024.0
             ),
@@ -216,7 +225,7 @@ mod tests {
     fn finished_command_gives_its_memory_back() {
         let mut a = Admissions::default();
         assert_eq!(
-            ask(&mut a, 0, "cargo fmt", 15, State::Normal, &[]),
+            ask(&mut a, 0, "cargo clean", 15, State::Normal, &[]),
             Answer::Run
         );
         assert_ne!(ask(&mut a, 10, GRADLE, 15, State::Normal, &[]), Answer::Run);
@@ -246,6 +255,19 @@ mod tests {
         assert_eq!(with_full_swap(12.4, State::Normal), Answer::Run);
         assert_eq!(with_full_swap(10.0, State::Normal), Answer::Run);
         assert_ne!(with_full_swap(9.9, State::Normal), Answer::Run);
+    }
+
+    #[test]
+    fn reason_names_memory_kept_for_other_jobs() {
+        let mut a = Admissions::default();
+        assert_eq!(ask(&mut a, 0, GRADLE, 14, State::Normal, &[]), Answer::Run);
+        let Answer::Wait { reason } = ask(&mut a, 1, GRADLE, 14, State::Normal, &[]) else {
+            panic!("expected wait");
+        };
+        assert_eq!(
+            reason,
+            "14.0 GB free, 6.0 GB kept for other jobs, this job needs about 6.0 GB. Stop a dev server or retry later."
+        );
     }
 
     #[test]

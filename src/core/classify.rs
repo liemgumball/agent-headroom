@@ -8,7 +8,20 @@ pub struct Verdict {
 }
 
 const LIGHT: &[&str] = &[
-    "git", "ls", "grep", "rg", "cat", "head", "tail", "echo", "cd", "pwd", "find", "sed", "jq",
+    "git",
+    "ls",
+    "grep",
+    "rg",
+    "cat",
+    "head",
+    "tail",
+    "echo",
+    "cd",
+    "pwd",
+    "find",
+    "sed",
+    "jq",
+    "cargo fmt",
 ];
 const MEDIUM: &[&str] = &[
     "tsc",
@@ -148,12 +161,13 @@ fn classify_text(cfg: &Config, texts: &[&str]) -> Verdict {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
         })
     };
-    let class = if HEAVY.iter().any(&is) {
-        Class::Heavy
-    } else if MEDIUM.iter().any(&is) {
-        Class::Medium
-    } else if LIGHT.iter().any(is) {
+    // light first: "cargo fmt" is an exception to "cargo"
+    let class = if LIGHT.iter().any(&is) {
         Class::Light
+    } else if HEAVY.iter().any(&is) {
+        Class::Heavy
+    } else if MEDIUM.iter().any(is) {
+        Class::Medium
     } else {
         Class::Unknown
     };
@@ -369,6 +383,17 @@ mod tests {
             label(&["vim", "gradle-wrapper.jar"]),
             "vim gradle-wrapper.jar"
         );
+    }
+
+    #[test]
+    fn cargo_fmt_is_light() {
+        let cfg = Config::default();
+        let class = |command: &str| classify_command(&cfg, command).class;
+        assert_eq!(class("cargo fmt --check"), Class::Light);
+        assert_eq!(class("cargo fmt && cargo build"), Class::Heavy);
+        assert_eq!(class("cargo fmtx"), Class::Heavy);
+        let argv = ["/home/me/.cargo/bin/cargo", "fmt"].map(String::from);
+        assert_eq!(classify_process(&cfg, &argv).class, Class::Light);
     }
 
     #[test]

@@ -126,7 +126,7 @@ A command is not only "heavy" or "not heavy". Each command gets a class with an 
 |---|---|---|---|---|
 | `light` | `git`, `ls`, `grep`, `cat` | - | - | Always runs |
 | `medium` | `tsc`, `eslint`, Vitest, Jest, `pytest` | 2 GB | 4 GB | Runs if the forecast is safe |
-| `heavy` | Gradle, Java, Playwright, Vite, webpack, `cargo` | 6 GB | 10 GB | Runs if the forecast is safe and the state is Normal |
+| `heavy` | Gradle, Java, Playwright, Vite, webpack, `cargo` (but `cargo fmt` is `light`) | 6 GB | 10 GB | Runs if the forecast is safe and the state is Normal |
 | `unknown` | Everything else | - | 10 GB once it is large | Runs, then the service measures it |
 
 **Forecast.** The service subtracts the expected memory from the available memory and checks the Pause and Stop rules with the result. If one matches, the command waits. Rules with a swap condition are left out here, because swap often stays full after memory is free again. They still count for the current state. Example with `balanced`, where Pause starts under 4 GB:
