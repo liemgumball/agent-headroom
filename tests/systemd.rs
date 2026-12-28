@@ -347,3 +347,38 @@ fn claude_started_after_the_scan_is_not_paused_or_stopped() {
     sleep(Duration::from_millis(300));
     assert!(cgroup(child.0.id()).contains(&scope), "still alive");
 }
+
+#[test]
+#[ignore = "needs systemd"]
+fn config_edit_applies_without_restart() {
+    let marked = start_marked("sleep", &["31"]);
+    let mut live = Live::new("reload", "", &[marked.0.id()]);
+    let edit = |live: &Live, text: &str| fs::write(live.dir.join("config.toml"), text).unwrap();
+    live.daemon.tick(0).unwrap();
+    assert_eq!(live.daemon.status()["profile"], "balanced");
+
+    edit(&live, "profile = \"strict\"\nwait_minutes = 3");
+    live.daemon.tick(2).unwrap();
+    assert_eq!(live.daemon.status()["profile"], "strict");
+    assert_eq!(live.daemon.status()["wait_minutes"], 3);
+
+    edit(&live, "profile = \"fast\"");
+    live.daemon.tick(4).unwrap();
+    live.daemon.tick(6).unwrap();
+    assert_eq!(live.daemon.status()["profile"], "strict");
+    assert!(live.daemon.status()["config_error"].is_string());
+    let events = live.events();
+    assert_eq!(events, ["config_changed", "config_error"]);
+
+    // turning dry run off and on again takes effect at once
+    edit(&live, &format!("dry_run = false\n{ALWAYS_PAUSE}"));
+    live.daemon.tick(8).unwrap();
+    assert!(live.daemon.status()["config_error"].is_null());
+    assert!(cgroup(marked.0.id()).contains(SLICE));
+    let systemd = Systemd::new(SLICE).unwrap();
+    assert!(systemd.scopes().iter().any(|s| s.frozen));
+    edit(&live, "");
+    live.daemon.tick(10).unwrap();
+    assert_eq!(live.daemon.status()["dry_run"], true);
+    assert!(systemd.scopes().iter().all(|s| !s.frozen));
+}

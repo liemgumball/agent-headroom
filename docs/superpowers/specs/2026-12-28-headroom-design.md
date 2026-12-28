@@ -281,11 +281,11 @@ The states and their actions are fixed: `hold`, `pause` and `stop`. If several s
 
 If `stop` is off, frozen jobs stay frozen until memory recovers or the user acts.
 
-**Checking the result.** `headroom config check` validates the file, prints the final rules and shows which state applies now. After an edit, restart the service: `systemctl --user restart headroom`.
+**Checking the result.** `headroom config check` validates the file, prints the final rules and shows which state applies now. The service uses an edited file within about 2 seconds, without a restart.
 
 ### Configuration and log
 
-- `~/.config/headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid, the service reports it and uses defaults.
+- `~/.config/headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid at startup, the service reports it and uses defaults. After an invalid edit, it keeps the last valid settings.
 - `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
 - When a Claude process group disappears, the service logs the last known machine state.
 

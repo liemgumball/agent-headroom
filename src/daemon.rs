@@ -5,7 +5,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
 
 use serde_json::{Value, json};
@@ -57,6 +57,12 @@ pub fn load_config(path: &Path) -> Result<Config, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Changes whenever the file is written, created or removed.
+fn config_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 struct Tracked {
@@ -180,6 +186,7 @@ impl Shared {
             "dry_run": self.cfg.dry_run,
             "profile": self.cfg.profile,
             "config_error": self.config_error,
+            "wait_minutes": self.cfg.states.max_wait_minutes,
             "state": format!("{:?}", self.state),
             "machine": machine_json(self.reading),
             "skipped_rules": skipped,
@@ -203,6 +210,8 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 pub struct Daemon {
+    config: PathBuf,
+    config_stamp: Option<(SystemTime, u64)>,
     shared: Arc<Mutex<Shared>>,
     slice: String,
     only: Option<HashSet<u32>>,
@@ -218,6 +227,7 @@ pub struct Daemon {
 impl Daemon {
     pub fn new(settings: Settings) -> io::Result<Daemon> {
         let systemd = Systemd::new(&settings.slice)?;
+        let stamp = config_stamp(&settings.config);
         let shared = Shared::new(&settings.config, EventLog::open(&settings.log)?);
         systemd.thaw_all()?;
         if !shared.cfg.dry_run {
@@ -225,6 +235,8 @@ impl Daemon {
         }
         Ok(Daemon {
             shared: Arc::new(Mutex::new(shared)),
+            config: settings.config,
+            config_stamp: stamp,
             only: settings.only,
             machine: Machine::new(Path::new("/proc"), Path::new("/sys")),
             table: ProcTable::new(Path::new("/proc"), &settings.slice),
@@ -241,8 +253,48 @@ impl Daemon {
         lock(&self.shared).status()
     }
 
+    /// Uses an edited config file. An invalid one is reported and changes nothing.
+    fn reload_config(&mut self) -> io::Result<()> {
+        let stamp = config_stamp(&self.config);
+        if stamp == self.config_stamp {
+            return Ok(());
+        }
+        self.config_stamp = stamp;
+        let loaded = load_config(&self.config);
+        let (switched, cfg) = {
+            let mut shared = lock(&self.shared);
+            shared.config_error = loaded.as_ref().err().cloned();
+            let cfg = match loaded {
+                Ok(cfg) => cfg,
+                Err(error) => {
+                    shared.event("config_error", json!({"error": error}));
+                    return Ok(());
+                }
+            };
+            let switched = shared.cfg.dry_run != cfg.dry_run;
+            shared.cfg = cfg.clone();
+            if switched {
+                // simulated jobs and real ones do not mix
+                shared.jobs.clear();
+            }
+            shared.event("config_changed", json!({}));
+            (switched, cfg)
+        };
+        self.tracker = StateTracker::default();
+        if switched {
+            self.systemd.thaw_all()?;
+        }
+        if !cfg.dry_run {
+            self.systemd.prepare(cfg.total_cap_mb)?;
+        }
+        Ok(())
+    }
+
     /// One round. Never holds the lock while a systemd command runs.
     pub fn tick(&mut self, now_s: u64) -> io::Result<()> {
+        if let Err(error) = self.reload_config() {
+            eprintln!("config change is only partly applied: {error}");
+        }
         let reading = self.machine.read()?;
         let mut procs = self.table.scan();
         if let Some(only) = &self.only {

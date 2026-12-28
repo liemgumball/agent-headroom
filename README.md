@@ -42,11 +42,11 @@ headroom starts in dry-run mode: it only logs what it would do. Look at it for a
 headroom status
 ```
 
-Then set `dry_run = false` in the config and restart the service.
+Then set `dry_run = false` in the config. If you turn dry run on again later, jobs that already have a memory cap keep it until they end.
 
 ## Config
 
-`~/.config/headroom/config.toml`. All settings are optional. Restart the service after a change: `systemctl --user restart headroom`.
+`~/.config/headroom/config.toml`. All settings are optional. headroom uses a change within about 2 seconds, without a restart. If the file is invalid, `headroom status` says so and the last valid settings stay active.
 
 ```toml
 dry_run = true         # false turns headroom on

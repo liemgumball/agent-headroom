@@ -20,7 +20,7 @@ pub fn render(status: &Value, events: &str, now: u64) -> String {
         out.push("DRY RUN: nothing is capped, paused or stopped".to_string());
     }
     if let Some(error) = status["config_error"].as_str() {
-        out.push(format!("invalid config, using defaults: {error}"));
+        out.push(format!("invalid config file, not used: {error}"));
     }
     let machine = &status["machine"];
     let value = |value: &Value, unit: &str| {
@@ -198,7 +198,7 @@ mod tests {
         value["config_error"] = "unknown profile".into();
         let text = render(&value, "", 0);
         assert!(text.contains("skipped rule: hold: no CPU temperature"));
-        assert!(text.contains("invalid config, using defaults: unknown profile"));
+        assert!(text.contains("invalid config file, not used: unknown profile"));
     }
 
     #[test]
