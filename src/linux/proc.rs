@@ -128,14 +128,15 @@ impl ProcTable {
         procs
     }
 
-    /// Forked workers each show the memory they share with their parent. Splitting it is
-    /// slow to read, so this is only done for jobs that look large and have several processes.
+    /// Forked workers each show the memory they share with their parent. Splitting it is slow
+    /// to read, so this is only done where one command has several processes that look large.
+    /// shortcut: workers that rename themselves are not split, compare `exe` if that shows up.
     fn split_shared(&self, procs: &mut [Proc]) {
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         let in_job = |p: &&Proc| p.agent_pid.is_some() && !is_claude(p);
-        let mut jobs: HashMap<(Option<&str>, u32), Vec<usize>> = HashMap::new();
+        let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
         for (index, proc) in procs.iter().enumerate().filter(|(_, p)| in_job(p)) {
-            let key = match &proc.scope {
+            let (scope, root) = match &proc.scope {
                 Some(scope) => (Some(scope.as_str()), 0),
                 None => {
                     let above = ancestors(&by_pid, proc);
@@ -143,12 +144,15 @@ impl ProcTable {
                     (None, root.unwrap_or(proc).pid)
                 }
             };
-            jobs.entry(key).or_default().push(index);
+            groups
+                .entry((scope, root, &proc.argv))
+                .or_default()
+                .push(index);
         }
-        let large: Vec<usize> = jobs
+        let large: Vec<usize> = groups
             .into_values()
-            .filter(|job| job.len() > 1)
-            .filter(|job| job.iter().map(|&i| procs[i].anon_mb).sum::<u64>() >= SMALL_MB)
+            .filter(|group| group.len() > 1)
+            .filter(|group| group.iter().map(|&i| procs[i].anon_mb).sum::<u64>() >= SMALL_MB)
             .flatten()
             .collect();
         for index in large {
@@ -373,5 +377,14 @@ mod tests {
         let f = sharing("small");
         fs::remove_dir_all(f.0.join("9")).unwrap();
         assert_eq!(total_mb(&f), 400);
+    }
+
+    #[test]
+    fn shared_memory_is_not_read_for_different_commands() {
+        let f = sharing("different");
+        for pid in [7, 8, 9] {
+            f.write(&format!("{pid}/cmdline"), &format!("java\0{pid}\0"));
+        }
+        assert_eq!(total_mb(&f), 600);
     }
 }
