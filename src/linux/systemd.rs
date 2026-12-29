@@ -12,7 +12,6 @@ use crate::core::jobs::{NewJob, is_claude_name};
 pub struct ScopeInfo {
     pub scope: String,
     pub used_mb: u64,
-    pub peak_mb: u64,
     pub oom_kills: u64,
     pub frozen: bool,
 }
@@ -239,7 +238,6 @@ impl Systemd {
             scopes.push(ScopeInfo {
                 scope: name,
                 used_mb: field("memory.stat", "anon ") >> 20,
-                peak_mb: field("memory.peak", "") >> 20,
                 oom_kills: field("memory.events", "oom_kill "),
                 frozen: field("cgroup.events", "frozen ") == 1,
             });

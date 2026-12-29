@@ -7,7 +7,7 @@ Linux only for now. It needs systemd and cgroup v2.
 ## How it works
 
 - **Hook:** before each Bash command, `headroom hook` asks the service if the command fits in memory. If not, it waits up to 5 minutes (you can change this), then refuses with a reason. If the service does not answer, the command runs.
-- **Service:** every 2 seconds, `headroom daemon` finds heavy jobs started by an agent and moves them into a group with a memory cap. If memory gets low, it pauses or stops the newest job.
+- **Service:** every 2 seconds, `headroom daemon` finds heavy jobs started by an agent and moves them into a group with a memory cap. If memory gets low, it pauses or stops the newest job that uses 500 MB or more.
 
 It never touches Claude, MCP servers, or programs that an agent did not start.
 
@@ -87,6 +87,7 @@ For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settin
 
 ## Limits
 
+- "Used up to" in the log is measured every 2 seconds, so a shorter peak can be missed. Cached files are not counted.
 - A job can use memory freely for up to 2 seconds before it is capped.
 - Docker containers are not capped. The hook only checks if there is enough memory to start them.
 - Stopping a shared Gradle daemon stops the builds of all sessions that use it.

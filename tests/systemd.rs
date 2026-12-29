@@ -239,7 +239,7 @@ fn start_unmarked(program: &str, args: &[&str]) -> Killed {
 /// Every reading is below this pause limit, and nothing is ever stopped.
 const ALWAYS_PAUSE: &str = "total_cap_gb = 4
 [[commands]]
-match = \"sleep 31\"
+match = \"python3 -c*\"
 class = \"heavy\"
 [[states.pause.when]]
 available_below_gb = 100000
@@ -247,11 +247,27 @@ available_below_gb = 100000
 enabled = false
 ";
 
+/// Uses 600 MB before the daemon sees it, because smaller jobs are never paused.
+fn start_big() -> Killed {
+    let code = "import time; x = bytearray(600 << 20); time.sleep(31)";
+    let child = start_marked("python3", &["-c", code]);
+    wait_until("600 MB in use", || rss_anon_mb(child.0.id()) >= 600);
+    child
+}
+
+fn rss_anon_mb(pid: u32) -> u64 {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:")?.trim().strip_suffix(" kB"))
+        .map_or(0, |kb| kb.parse::<u64>().unwrap() / 1024)
+}
+
 #[test]
 #[ignore = "needs systemd"]
 fn limits_exceeded_touches_only_the_job() {
-    let marked = start_marked("sleep", &["31"]);
-    let unmarked = start_unmarked("sleep", &["31"]);
+    let marked = start_big();
+    let unmarked = start_unmarked("python3", &["-c", "import time; time.sleep(31)"]);
     let before = cgroup(unmarked.0.id());
     let pids = [marked.0.id(), unmarked.0.id()];
     let mut live = Live::new("limits", &format!("dry_run = false\n{ALWAYS_PAUSE}"), &pids);
@@ -269,7 +285,7 @@ fn limits_exceeded_touches_only_the_job() {
 #[test]
 #[ignore = "needs systemd"]
 fn dry_run_touches_nothing() {
-    let marked = start_marked("sleep", &["31"]);
+    let marked = start_big();
     let before = cgroup(marked.0.id());
     let mut live = Live::new("dry", ALWAYS_PAUSE, &[marked.0.id()]);
     live.daemon.tick(0).unwrap();
@@ -299,7 +315,7 @@ fn restart_adopts_and_thaws() {
 #[ignore = "needs systemd"]
 fn job_with_claude_is_released_and_never_paused() {
     // The job turns into a process named "claude" after it was capped.
-    let code = "import time; time.sleep(1.5); \
+    let code = "import time; x = bytearray(600 << 20); time.sleep(1.5); \
                 open('/proc/self/comm', 'w').write('claude'); time.sleep(30)";
     let child = start_marked("python3", &["-c", code]);
     let config = "dry_run = false\ntotal_cap_gb = 4\n[[commands]]\nmatch = \"python3 -c*\"\nclass = \"heavy\"\n\
@@ -351,7 +367,7 @@ fn claude_started_after_the_scan_is_not_paused_or_stopped() {
 #[test]
 #[ignore = "needs systemd"]
 fn config_edit_applies_without_restart() {
-    let marked = start_marked("sleep", &["31"]);
+    let marked = start_big();
     let mut live = Live::new("reload", "", &[marked.0.id()]);
     let edit = |live: &Live, text: &str| fs::write(live.dir.join("config.toml"), text).unwrap();
     live.daemon.tick(0).unwrap();

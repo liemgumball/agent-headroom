@@ -171,12 +171,12 @@ fn profile_states(name: &str) -> Result<States, String> {
         "relaxed" => (vec![below(4.0), hot(95.0)], vec![below(2.5)], 1.0),
         "balanced" => (
             vec![below(6.0), swap(70.0, 10.0), hot(90.0)],
-            vec![below(4.0), swap(80.0, 8.0)],
+            vec![below(4.0)],
             2.0,
         ),
         "strict" => (
             vec![below(10.0), swap(60.0, 14.0), hot(85.0)],
-            vec![below(6.0), swap(70.0, 10.0)],
+            vec![below(6.0)],
             3.0,
         ),
         _ => {
@@ -302,10 +302,9 @@ mod tests {
         assert_eq!((c.medium.expected_mb, c.medium.cap_mb), (2048, 4096));
         assert_eq!((c.heavy.expected_mb, c.heavy.cap_mb), (6144, 10240));
         let pause = &c.states.pause.when;
-        assert_eq!(pause.len(), 2);
+        assert_eq!(pause.len(), 1);
         assert_eq!(pause[0].available_below_mb, Some(4096));
-        assert_eq!(pause[1].swap_over_percent, Some(80.0));
-        assert_eq!(pause[1].available_below_mb, Some(8192));
+        assert_eq!(pause[0].swap_over_percent, None);
         assert_eq!(c.states.max_frozen_minutes, 10);
         assert_eq!(c, Config::default());
     }
@@ -317,6 +316,8 @@ mod tests {
         assert_eq!(relaxed.hold.when.len(), 2);
         let strict = Config::parse("profile = \"strict\"").unwrap().states;
         assert_eq!(strict.hold.when[0].available_below_mb, Some(10240));
+        assert_eq!(strict.pause.when.len(), 1);
+        assert_eq!(strict.pause.when[0].available_below_mb, Some(6144));
         let hot = strict.hold.when.last().unwrap();
         assert_eq!((hot.temp_over_c, hot.for_seconds), (Some(85.0), 30));
         let stop = &strict.stop.when[0];

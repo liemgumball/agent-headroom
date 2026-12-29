@@ -119,6 +119,8 @@ mod tests {
             State::Normal
         );
         full.available_mb = 8000;
+        assert_eq!(StateTracker::default().tick(0, &states, &full), State::Hold);
+        full.available_mb = 4000;
         assert_eq!(
             StateTracker::default().tick(0, &states, &full),
             State::Pause

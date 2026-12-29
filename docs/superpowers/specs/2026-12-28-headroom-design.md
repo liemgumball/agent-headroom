@@ -161,7 +161,7 @@ class = "heavy"
 expected_gb = 5   # only for this command
 ```
 
-User rules are checked before the built-in rules. The log records the measured memory peak of each guarded job, so the user can correct the expected values.
+User rules are checked before the built-in rules. The log records the highest memory use of each guarded job, so the user can correct the expected values. It is measured every 2 seconds and does not count cached files, because Linux can free them.
 
 ### Hook
 
@@ -209,13 +209,14 @@ The conditions below are the `balanced` profile, which is the default. The user 
 |---|---|---|
 | Normal | Otherwise | Run |
 | Hold | Under 6 GB available, swap over 70% with under 10 GB available, or CPU package at 90°C or more for 30 s | Hook holds new `heavy` commands. `medium` still runs if its forecast is safe |
-| Pause | Under 4 GB available, or swap over 80% with under 8 GB available | Freeze the newest guarded job. `medium` and `heavy` commands wait |
-| Stop | Under 2 GB for 30 s, or a job has been frozen for 10 min | Stop the newest guarded job: `SIGTERM`, then `SIGKILL` after 10 s |
+| Pause | Under 4 GB available | Freeze the newest guarded job that uses 500 MB or more. `medium` and `heavy` commands wait |
+| Stop | Under 2 GB for 30 s, or a job has been frozen for 10 min | Stop the newest guarded job that is frozen or uses 500 MB or more: `SIGTERM`, then `SIGKILL` after 10 s |
 
 - Frozen jobs resume when the state is Normal again for 30 seconds.
 - Pausing stops memory growth but does not free memory. That is why the Stop step exists.
 - A frozen job must be thawed before `SIGTERM`, or it cannot react.
 - Swap alone never triggers an action in the built-in profiles. On this machine swap was 98% full while 17 GB of memory was still available, which is not an emergency.
+- The built-in Pause rules do not use swap. With swap always full, such a rule paused builds at 8 GB available, and the 10-minute limit would then have stopped them.
 - Swap limits stay below 90%, the `systemd-oomd` swap limit on this machine.
 - If the service restarts, it finds existing scopes in `headroom.slice` and thaws any that should not be frozen. `ExecStopPost` thaws all of them.
 
@@ -236,8 +237,8 @@ The detailed settings `max_wait_minutes` and `max_frozen_minutes` win over these
 | Profile | Use when | Hold | Pause | Stop |
 |---|---|---|---|---|
 | `relaxed` | You are at the machine and want speed | Under 4 GB, or 95°C for 30 s | Under 2.5 GB | Under 1 GB for 30 s |
-| `balanced` (default) | Normal use | Under 6 GB, swap over 70% with under 10 GB, or 90°C for 30 s | Under 4 GB, or swap over 80% with under 8 GB | Under 2 GB for 30 s |
-| `strict` | Overnight runs | Under 10 GB, swap over 60% with under 14 GB, or 85°C for 30 s | Under 6 GB, or swap over 70% with under 10 GB | Under 3 GB for 30 s |
+| `balanced` (default) | Normal use | Under 6 GB, swap over 70% with under 10 GB, or 90°C for 30 s | Under 4 GB | Under 2 GB for 30 s |
+| `strict` | Overnight runs | Under 10 GB, swap over 60% with under 14 GB, or 85°C for 30 s | Under 6 GB | Under 3 GB for 30 s |
 
 GB values mean available memory. All profiles stop a job that has been frozen for 10 minutes.
 

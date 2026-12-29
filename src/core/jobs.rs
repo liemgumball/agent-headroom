@@ -51,6 +51,8 @@ pub enum Action {
 }
 
 const LARGE_MB: u64 = 2048;
+/// Pausing or stopping a smaller job does not help.
+const SMALL_MB: u64 = 500;
 const KILL_AFTER_S: u64 = 10;
 const ACTION_GAP_S: u64 = 10;
 const NORMAL_BEFORE_THAW_S: u64 = 30;
@@ -222,7 +224,10 @@ impl Policy {
                 .is_some_and(|at| now_s - at >= max_frozen_s)
         });
         let to_stop = match state {
-            State::Stop => jobs.last(),
+            // a frozen job can look small once its memory is swapped out
+            State::Stop => jobs
+                .iter()
+                .rfind(|job| job.used_mb >= SMALL_MB || job.frozen_since_s.is_some()),
             _ => expired,
         };
         if let Some(job) = to_stop
@@ -232,7 +237,9 @@ impl Policy {
         }
         if state == State::Pause
             && gap_over(self.last_freeze)
-            && let Some(job) = jobs.iter().rfind(|job| job.frozen_since_s.is_none())
+            && let Some(job) = jobs
+                .iter()
+                .rfind(|job| job.used_mb >= SMALL_MB && job.frozen_since_s.is_none())
         {
             self.last_freeze = Some(now_s);
             return vec![Action::Freeze(job.scope.clone())];
@@ -421,7 +428,7 @@ mod tests {
             label: scope.into(),
             class: Class::Heavy,
             first_seen_s,
-            used_mb: 100,
+            used_mb: 1000,
             frozen_since_s: None,
             stopping_since_s: None,
             released: false,
@@ -451,6 +458,36 @@ mod tests {
         assert_eq!(
             decide(&mut policy, 110, State::Pause, &jobs),
             [Action::Freeze("a".into())]
+        );
+    }
+
+    #[test]
+    fn small_job_is_skipped_unless_already_frozen() {
+        let small = |job: Job| Job {
+            used_mb: 499,
+            ..job
+        };
+        let jobs = [job("a", 1), small(job("b", 2))];
+        assert_eq!(
+            decide(&mut Policy::default(), 100, State::Pause, &jobs),
+            [Action::Freeze("a".into())]
+        );
+        assert_eq!(
+            decide(&mut Policy::default(), 100, State::Stop, &jobs),
+            [Action::Terminate("a".into())]
+        );
+        assert_eq!(
+            decide(&mut Policy::default(), 100, State::Stop, &jobs[1..]),
+            []
+        );
+        let swapped_out = [small(frozen("a", 1, 100))];
+        assert_eq!(
+            decide(&mut Policy::default(), 110, State::Stop, &swapped_out),
+            [Action::Terminate("a".into())]
+        );
+        assert_eq!(
+            decide(&mut Policy::default(), 700, State::Hold, &swapped_out),
+            [Action::Terminate("a".into())]
         );
     }
 

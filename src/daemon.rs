@@ -320,18 +320,25 @@ impl Daemon {
         };
         self.claude_groups = groups;
 
+        // Memory used before a job was moved is not counted in its scope, so add up the processes too.
+        let mut process_mb: HashMap<String, u64> = HashMap::new();
+        for p in &procs {
+            if let Some(scope) = &p.scope {
+                *process_mb.entry(scope.clone()).or_default() += p.anon_mb;
+            }
+        }
         let mut found = Vec::new();
         let mut simulated = Vec::new();
         for job in find_new_jobs(&cfg, &procs) {
             let member = |pid| procs.iter().find(move |p| p.pid == pid);
             let start = member(job.root).map_or(0, |p| p.start);
             let mut scope = scope_name(&self.slice, &job, start);
+            let members = job.members.iter().filter_map(|m| member(m.0));
+            let used_mb = members.map(|p| p.anon_mb).sum();
             if cfg.dry_run {
-                let used = job.members.iter().filter_map(|m| member(m.0));
                 simulated.push(ScopeInfo {
                     scope: scope.clone(),
-                    used_mb: used.map(|p| p.anon_mb).sum(),
-                    peak_mb: 0,
+                    used_mb,
                     oom_kills: 0,
                     frozen: false,
                 });
@@ -348,13 +355,18 @@ impl Daemon {
                     }
                 }
             }
+            process_mb.insert(scope.clone(), used_mb);
             found.push((scope, job));
         }
-        let infos = if cfg.dry_run {
+        let mut infos = if cfg.dry_run {
             simulated
         } else {
             self.systemd.scopes()
         };
+        for info in &mut infos {
+            let used = process_mb.get(&info.scope).copied().unwrap_or(0);
+            info.used_mb = info.used_mb.max(used);
+        }
 
         {
             let mut shared = lock(&self.shared);
@@ -539,7 +551,7 @@ impl Shared {
                 return false;
             };
             job.used_mb = info.used_mb;
-            tracked.peak_mb = tracked.peak_mb.max(info.peak_mb).max(info.used_mb);
+            tracked.peak_mb = tracked.peak_mb.max(info.used_mb);
             if info.oom_kills > tracked.oom_kills {
                 tracked.oom_kills = info.oom_kills;
                 events.push((

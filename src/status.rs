@@ -455,7 +455,7 @@ mod tests {
             "profile: strict",
             "dry run: yes",
             "under 6.0 GB",
-            "swap over 70% and under 10.0 GB",
+            "swap over 60% and under 14.0 GB",
             "CPU over 85°C for 30 s",
             "stop: off",
             "wait up to 5 min",
