@@ -296,6 +296,33 @@ fn dry_run_touches_nothing() {
 
 #[test]
 #[ignore = "needs systemd"]
+fn memory_shared_by_workers_is_counted_once() {
+    let code = "import os, time
+x = bytearray(600 << 20)
+parent = os.getpid()
+for _ in range(4):
+    if os.fork() == 0:
+        while os.getppid() == parent: time.sleep(0.1)
+        os._exit(0)
+time.sleep(31)";
+    let child = start_marked("python3", &["-c", code]);
+    let pid = child.0.id();
+    let mut pids = vec![pid];
+    wait_until("4 workers", || {
+        let text = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+        pids.truncate(1);
+        pids.extend(text.split_whitespace().map(|p| p.parse::<u32>().unwrap()));
+        pids.len() == 5
+    });
+    assert!(pids.iter().map(|p| rss_anon_mb(*p)).sum::<u64>() >= 3000);
+    let mut live = Live::new("workers", ALWAYS_PAUSE, &pids);
+    live.daemon.tick(0).unwrap();
+    let used = live.daemon.status()["jobs"][0]["used_mb"].as_u64().unwrap();
+    assert!((590..700).contains(&used), "{used} MB");
+}
+
+#[test]
+#[ignore = "needs systemd"]
 fn restart_adopts_and_thaws() {
     let child = start("sleep", &["31"]);
     let systemd = systemd();

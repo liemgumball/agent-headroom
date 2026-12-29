@@ -52,7 +52,7 @@ pub enum Action {
 
 const LARGE_MB: u64 = 2048;
 /// Pausing or stopping a smaller job does not help.
-const SMALL_MB: u64 = 500;
+pub(crate) const SMALL_MB: u64 = 500;
 const KILL_AFTER_S: u64 = 10;
 const ACTION_GAP_S: u64 = 10;
 const NORMAL_BEFORE_THAW_S: u64 = 30;
@@ -73,7 +73,7 @@ pub fn scopes_with_claude(procs: &[Proc]) -> Vec<String> {
         .collect()
 }
 
-fn ancestors<'a>(by_pid: &HashMap<u32, &'a Proc>, proc: &'a Proc) -> Vec<&'a Proc> {
+pub(crate) fn ancestors<'a>(by_pid: &HashMap<u32, &'a Proc>, proc: &'a Proc) -> Vec<&'a Proc> {
     let mut seen = HashSet::from([proc.pid]);
     let mut out = Vec::new();
     let mut current = proc;

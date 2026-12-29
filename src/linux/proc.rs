@@ -3,7 +3,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use crate::core::jobs::{Proc, is_claude};
+use crate::core::jobs::{Proc, SMALL_MB, ancestors, is_claude};
 use crate::core::state::Reading;
 
 pub struct Machine {
@@ -124,7 +124,43 @@ impl ProcTable {
             }
         }
         self.known = known;
+        self.split_shared(&mut procs);
         procs
+    }
+
+    /// Forked workers each show the memory they share with their parent. Splitting it is
+    /// slow to read, so this is only done for jobs that look large and have several processes.
+    fn split_shared(&self, procs: &mut [Proc]) {
+        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+        let in_job = |p: &&Proc| p.agent_pid.is_some() && !is_claude(p);
+        let mut jobs: HashMap<(Option<&str>, u32), Vec<usize>> = HashMap::new();
+        for (index, proc) in procs.iter().enumerate().filter(|(_, p)| in_job(p)) {
+            let key = match &proc.scope {
+                Some(scope) => (Some(scope.as_str()), 0),
+                None => {
+                    let above = ancestors(&by_pid, proc);
+                    let root = above.into_iter().take_while(in_job).last();
+                    (None, root.unwrap_or(proc).pid)
+                }
+            };
+            jobs.entry(key).or_default().push(index);
+        }
+        let large: Vec<usize> = jobs
+            .into_values()
+            .filter(|job| job.len() > 1)
+            .filter(|job| job.iter().map(|&i| procs[i].anon_mb).sum::<u64>() >= SMALL_MB)
+            .flatten()
+            .collect();
+        for index in large {
+            let proc = &mut procs[index];
+            let path = self.root.join(proc.pid.to_string()).join("smaps_rollup");
+            if let Some(kb) = fs::read_to_string(path)
+                .ok()
+                .and_then(|text| field_kb(&text, "Pss_Anon:"))
+            {
+                proc.anon_mb = kb / 1024;
+            }
+        }
     }
 
     fn read(&self, pid: u32, dir: &Path) -> Option<(Proc, Known)> {
@@ -302,5 +338,40 @@ mod tests {
         );
         f.write("4/cgroup", "0::/u/app.slice/app-Claude.scope\n");
         assert_eq!(ProcTable::new(&f.0, "headroom.slice").scan()[0].scope, None);
+    }
+
+    /// Three processes of 200 MB each, which share most of it.
+    fn sharing(name: &str) -> Fixture {
+        let f = Fixture::new(name);
+        for pid in [7, 8, 9] {
+            f.process(pid, "python3", "python3\0", AGENT);
+            f.write(&format!("{pid}/cgroup"), "0::/u/app.slice/x.scope\n");
+            f.write(
+                &format!("{pid}/smaps_rollup"),
+                "Rss: 300000 kB\nPss: 90000 kB\nPss_Anon:   71680 kB\n",
+            );
+        }
+        f
+    }
+
+    fn total_mb(f: &Fixture) -> u64 {
+        let procs = ProcTable::new(&f.0, "headroom.slice").scan();
+        procs.iter().map(|p| p.anon_mb).sum()
+    }
+
+    #[test]
+    fn shared_memory_of_a_large_job_is_split() {
+        let f = sharing("shared");
+        assert_eq!(total_mb(&f), 210);
+        // one that cannot be read keeps the simple number
+        fs::remove_file(f.0.join("9/smaps_rollup")).unwrap();
+        assert_eq!(total_mb(&f), 340);
+    }
+
+    #[test]
+    fn shared_memory_is_not_read_for_small_jobs() {
+        let f = sharing("small");
+        fs::remove_dir_all(f.0.join("9")).unwrap();
+        assert_eq!(total_mb(&f), 400);
     }
 }

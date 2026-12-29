@@ -87,7 +87,7 @@ For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settin
 
 ## Limits
 
-- "Used up to" in the log is measured every 2 seconds, so a shorter peak can be missed. Cached files are not counted.
+- "Used up to" in the log is measured every 2 seconds, so a shorter peak can be missed. Cached files are not counted, and memory shared by worker processes is counted once.
 - A job can use memory freely for up to 2 seconds before it is capped.
 - Docker containers are not capped. The hook only checks if there is enough memory to start them.
 - Stopping a shared Gradle daemon stops the builds of all sessions that use it.
