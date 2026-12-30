@@ -54,6 +54,12 @@ impl Machine {
     }
 }
 
+/// All memory of the machine, or `None` if it cannot be read.
+pub fn total_memory_mb() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    Some(field_kb(&text, "MemTotal:")? / 1024)
+}
+
 fn field_kb(text: &str, name: &str) -> Option<u64> {
     let line = text.lines().find_map(|line| line.strip_prefix(name))?;
     line.split_whitespace().next()?.parse().ok()

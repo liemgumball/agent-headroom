@@ -1,5 +1,8 @@
 use serde::Deserialize;
 
+/// The built-in limits are made for this much memory. A smaller machine gets smaller ones.
+const FULL_MB: u64 = 40 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -166,7 +169,9 @@ fn hot(temp: f64) -> When {
     }
 }
 
-fn profile_states(name: &str) -> Result<States, String> {
+fn profile_states(name: &str, scale: f64) -> Result<States, String> {
+    let below = |gb: f64| below(gb * scale);
+    let swap = |percent: f64, gb: f64| swap(percent, gb * scale);
     let (hold, pause, stop_gb) = match name {
         "relaxed" => (vec![below(4.0), hot(95.0)], vec![below(2.5)], 1.0),
         "balanced" => (
@@ -241,9 +246,16 @@ fn limits(raw: RawLimits, expected_mb: u64, cap_mb: u64) -> Result<ClassLimits, 
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
+        Self::parse_for(text, FULL_MB)
+    }
+
+    /// Reads a config for a machine with `memory_mb`. Values set in `text` are used as they are.
+    pub fn parse_for(text: &str, memory_mb: u64) -> Result<Config, String> {
+        let scale = (memory_mb as f64 / FULL_MB as f64).min(1.0);
+        let scaled = |gb: u64| ((gb * 1024) as f64 * scale) as u64;
         let raw: RawConfig = toml::from_str(text).map_err(|e| e.to_string())?;
         let profile = raw.profile.unwrap_or_else(|| "balanced".into());
-        let mut states = profile_states(&profile)?;
+        let mut states = profile_states(&profile, scale)?;
         let RawStates { hold, pause, stop } = raw.states;
         apply(&mut states.hold, "hold", hold.enabled, hold.when)?;
         apply(&mut states.pause, "pause", pause.enabled, pause.when)?;
@@ -274,10 +286,10 @@ impl Config {
         Ok(Config {
             profile,
             dry_run: raw.dry_run.unwrap_or(true),
-            total_cap_mb: to_mb("total_cap_gb", raw.total_cap_gb)?.unwrap_or(20 * 1024),
+            total_cap_mb: to_mb("total_cap_gb", raw.total_cap_gb)?.unwrap_or(scaled(20)),
             states,
-            medium: limits(raw.classes.medium, 2 * 1024, 4 * 1024)?,
-            heavy: limits(raw.classes.heavy, 6 * 1024, 10 * 1024)?,
+            medium: limits(raw.classes.medium, scaled(2), scaled(20).min(4 * 1024))?,
+            heavy: limits(raw.classes.heavy, scaled(6), scaled(20).min(10 * 1024))?,
             commands,
         })
     }
@@ -307,6 +319,29 @@ mod tests {
         assert_eq!(pause[0].swap_over_percent, None);
         assert_eq!(c.states.max_frozen_minutes, 10);
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn small_machine_gets_smaller_defaults_but_keeps_set_values() {
+        let c = Config::parse_for("", 16 * 1024).unwrap();
+        assert_eq!(c.total_cap_mb, 8192);
+        assert_eq!((c.medium.expected_mb, c.medium.cap_mb), (819, 4096));
+        // one job may use what all jobs together may use
+        assert_eq!((c.heavy.expected_mb, c.heavy.cap_mb), (2457, 8192));
+        assert_eq!(c.states.hold.when[0].available_below_mb, Some(2457));
+        assert_eq!(c.states.hold.when[1].swap_over_percent, Some(70.0));
+        assert_eq!(c.states.pause.when[0].available_below_mb, Some(1638));
+        assert_eq!(c.states.stop.when[0].available_below_mb, Some(819));
+
+        let text = "total_cap_gb = 12\n[classes.heavy]\ncap_gb = 10\n\
+                    [[states.pause.when]]\navailable_below_gb = 3";
+        let c = Config::parse_for(text, 16 * 1024).unwrap();
+        assert_eq!((c.total_cap_mb, c.heavy.cap_mb), (12288, 10240));
+        assert_eq!(c.states.pause.when[0].available_below_mb, Some(3072));
+        assert_eq!(
+            Config::parse_for("", 128 * 1024).unwrap(),
+            Config::default()
+        );
     }
 
     #[test]

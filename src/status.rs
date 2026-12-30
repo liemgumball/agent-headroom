@@ -446,7 +446,10 @@ mod tests {
         assert!(check(&path, &reading).unwrap_err().contains("fast"));
         std::fs::write(
             &path,
-            "profile = \"strict\"\n[states.stop]\nenabled = false",
+            "profile = \"strict\"\n[states.stop]\nenabled = false\n\
+             [[states.pause.when]]\navailable_below_gb = 6\n\
+             [[states.hold.when]]\nswap_over_percent = 60\navailable_below_gb = 14\n\
+             [[states.hold.when]]\ntemp_over_c = 85\nfor_seconds = 30",
         )
         .unwrap();
         let text = check(&path, &reading).unwrap();

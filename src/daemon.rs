@@ -19,7 +19,7 @@ use crate::core::jobs::{Action, Job, Policy, find_new_jobs, is_claude, scopes_wi
 use crate::core::state::{Reading, State, StateTracker, skipped_rules};
 use crate::events::EventLog;
 use crate::hook::socket_path;
-use crate::linux::proc::{Machine, ProcTable};
+use crate::linux::proc::{Machine, ProcTable, total_memory_mb};
 use crate::linux::systemd::{ScopeInfo, Systemd, read_kills, scope_name};
 
 const TICK: Duration = Duration::from_secs(2);
@@ -51,11 +51,15 @@ impl Settings {
     }
 }
 
+fn parse_here(text: &str) -> Result<Config, String> {
+    total_memory_mb().map_or_else(|| Config::parse(text), |mb| Config::parse_for(text, mb))
+}
+
 /// A missing file means defaults.
 pub fn load_config(path: &Path) -> Result<Config, String> {
     match fs::read_to_string(path) {
-        Ok(text) => Config::parse(&text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Ok(text) => parse_here(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => parse_here(""),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -106,7 +110,7 @@ impl Shared {
     fn new(config: &Path, log: EventLog) -> Self {
         let (cfg, config_error) = match load_config(config) {
             Ok(cfg) => (cfg, None),
-            Err(error) => (Config::default(), Some(error)),
+            Err(error) => (parse_here("").unwrap_or_default(), Some(error)),
         };
         let mut shared = Shared {
             cfg,
@@ -767,6 +771,10 @@ mod tests {
         fs::write(&path, config).unwrap();
         let log = EventLog::open(&dir.join("events.jsonl")).unwrap();
         let mut shared = Shared::new(&path, log);
+        if let Ok(cfg) = Config::parse(config) {
+            // the same limits on every machine
+            shared.cfg = cfg;
+        }
         shared.reading = Some(Reading {
             available_mb: 5000,
             swap_used_percent: None,
@@ -822,7 +830,7 @@ mod tests {
     #[test]
     fn invalid_config_uses_defaults() {
         let (s, dir) = shared("invalid", "dry_run = false\nprofile = \"fast\"");
-        assert_eq!(s.cfg, Config::default());
+        assert_eq!(s.cfg, parse_here("").unwrap());
         assert!(s.config_error.unwrap().contains("fast"));
         assert_eq!(events(&dir)[0]["event"], "config_error");
         fs::remove_dir_all(dir).unwrap();

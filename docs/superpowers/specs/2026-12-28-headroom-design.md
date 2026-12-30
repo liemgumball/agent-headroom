@@ -240,7 +240,7 @@ The detailed settings `max_wait_minutes` and `max_frozen_minutes` win over these
 | `balanced` (default) | Normal use | Under 6 GB, swap over 70% with under 10 GB, or 90°C for 30 s | Under 4 GB | Under 2 GB for 30 s |
 | `strict` | Overnight runs | Under 10 GB, swap over 60% with under 14 GB, or 85°C for 30 s | Under 6 GB | Under 3 GB for 30 s |
 
-GB values mean available memory. All profiles stop a job that has been frozen for 10 minutes.
+GB values mean available memory. The built-in ones are for 40 GB of memory or more, and get smaller in proportion on a smaller machine. All profiles stop a job that has been frozen for 10 minutes.
 
 **Detailed: write rules for a state.** The profile fills in every state that has no rules of its own:
 
