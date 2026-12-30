@@ -2,7 +2,7 @@
 
 Linux service and Claude Code hook that keep Claude alive when agent jobs use too much memory. Design: `docs/superpowers/specs/2026-12-28-headroom-design.md`. Update it and `README.md` when behavior changes.
 
-**headroom is live on this machine.** A bad build in `~/.local/bin` affects all Claude sessions. Install only when the user asks, with the steps in `.claude/skills/install-headroom/SKILL.md`.
+**headroom may be live on this machine.** If it is, a bad build in `~/.local/bin` affects all Claude sessions. Install only when the user asks, with the steps in `.claude/skills/install-headroom/SKILL.md`.
 
 ## Commands
 

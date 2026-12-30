@@ -2,7 +2,9 @@
 
 Keeps Claude Code and Claude Desktop alive during long runs. When a job started by an agent uses too much memory, the job is held, capped, paused or stopped, and Claude keeps running.
 
-Linux only for now. It needs systemd and cgroup v2.
+**Early version.** It has only run on one laptop so far (Ubuntu 26.04, 48 GB of memory). Start with the dry run.
+
+Linux only for now. It needs systemd and cgroup v2, and a recent stable Rust to build. This is an independent project, not made or supported by Anthropic.
 
 ## How it works
 
@@ -83,6 +85,8 @@ max_frozen_minutes = 10  # same as stop_after_minutes, and wins if both are set
 
 For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settings.json`. It is in seconds and must be 30 or more above the wait. Otherwise Claude Code gives up on the hook first and the command runs.
 
+The built-in GB values are for machines with 40 GB of memory or more. On a smaller machine they get smaller in the same proportion: with 16 GB, new heavy jobs are held under 2.4 GB of free memory instead of 6, and all jobs together get 8 GB instead of 20. The cap of one job only shrinks when it is above the cap of all jobs. Values you set yourself are used as they are.
+
 `headroom config check` prints the final rules and the state that applies now.
 
 `headroom log` shows the last 1000 events in plain words. In a terminal it uses colors: red for problems, yellow for waits and pauses, green for continued jobs, grey for the rest. Set `NO_COLOR=1` to turn them off. The raw log, with all details, is `~/.local/state/headroom/events.jsonl`.
@@ -91,6 +95,8 @@ For a wait above 5 minutes, also raise the hook's `timeout` in `~/.claude/settin
 
 - "Used up to" in the log is measured every 2 seconds, so a shorter peak can be missed. Cached files are not counted, and memory shared by worker processes is counted once.
 - A job can use memory freely for up to 2 seconds before it is capped.
+- It finds agent jobs by the environment variables `CLAUDECODE` and `CLAUDE_PID`, which Claude Code sets. If a new version stops setting them, headroom finds no jobs. After an update, check that `headroom status` still shows your builds.
+- The CPU temperature is read from the Intel sensor `x86_pkg_temp`. On other CPUs the temperature rules are skipped.
 - Docker containers are not capped. The hook only checks if there is enough memory to start them.
 - Stopping a shared Gradle daemon stops the builds of all sessions that use it.
 - GNOME shows "Application Stopped" when a job reaches its cap, even if the machine has enough memory.
@@ -112,3 +118,9 @@ cargo test -j 2 -- --test-threads=2
 ```bash
 cargo test -j 2 --test systemd -- --ignored --test-threads=1
 ```
+
+The second command needs a systemd user session, so it does not run on GitHub.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer. Contributions are accepted under both.

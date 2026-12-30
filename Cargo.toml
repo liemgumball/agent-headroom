@@ -2,6 +2,8 @@
 name = "headroom"
 version = "0.1.0"
 edition = "2024"
+description = "Keeps Claude Code alive when agent jobs use too much memory"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
