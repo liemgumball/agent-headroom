@@ -105,6 +105,54 @@ fn denies_with_reason() {
     assert_eq!(seen.lock().unwrap().last().unwrap()["op"], "refused");
 }
 
+const FAILED: &str = r#"{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"./gradlew build"},"error":"Exit code 137"}"#;
+
+fn context(out: Option<String>) -> Value {
+    let out: Value = serde_json::from_str(&out.unwrap()).unwrap();
+    out["hookSpecificOutput"].clone()
+}
+
+#[test]
+fn failed_command_waits_for_the_kill_message() {
+    let path = socket("failed");
+    let seen = serve(
+        &path,
+        vec![r#"{"answer":"wait"}"#, r#"{"answer":"ok","text":"killed"}"#],
+    );
+    assert_eq!(
+        context(run(FAILED, &path)),
+        json!({"hookEventName": "PostToolUseFailure", "additionalContext": "killed"})
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        (&seen[0]["op"], &seen[0]["failed"]),
+        (&json!("notices"), &json!(true))
+    );
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn failed_command_without_a_kill_says_nothing() {
+    let path = socket("plain");
+    let seen = serve(&path, vec![r#"{"answer":"ok"}"#]);
+    assert_eq!(run(FAILED, &path), None);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn next_command_brings_the_kill_message_and_still_runs() {
+    let path = socket("next");
+    serve(
+        &path,
+        vec![r#"{"answer":"run"}"#, r#"{"answer":"ok","text":"killed"}"#],
+    );
+    // no permissionDecision: the normal permission check still applies
+    assert_eq!(
+        context(run(BUILD, &path)),
+        json!({"hookEventName": "PreToolUse", "additionalContext": "killed"})
+    );
+}
+
 #[test]
 fn bad_input_lets_command_run() {
     let path = socket("bad");

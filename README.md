@@ -34,6 +34,8 @@ Then add the hook to `~/.claude/settings.json`, next to the existing `PreToolUse
 }
 ```
 
+To tell the agent at once why a build was killed or stopped, add the same command under `PostToolUseFailure` too, with `"timeout": 10`. Without it, the agent is told at its next Bash command.
+
 ## Dry run
 
 headroom starts in dry-run mode: it only logs what it would do. Look at it for a few days:

@@ -47,6 +47,19 @@ pub fn scope_name(slice: &str, job: &NewJob, start: u64) -> String {
     format!("{prefix}-{class}-{}-{start}.scope", job.root)
 }
 
+/// Processes killed at a memory limit in this group and all groups inside it.
+pub fn read_kills(group: &Path) -> u64 {
+    read_field(&group.join("memory.events"), "oom_kill ")
+}
+
+fn read_field(file: &Path, key: &str) -> u64 {
+    fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 impl Systemd {
     pub fn new(slice: &str) -> io::Result<Self> {
         let manager = run("systemctl", &["show", "--property=ControlGroup", "--value"])?;
@@ -192,6 +205,10 @@ impl Systemd {
         }))
     }
 
+    pub fn group(&self) -> &Path {
+        &self.cgroup
+    }
+
     /// Freezes the job. Returns false, with the job running, if Claude is inside.
     pub fn pause(&self, scope: &str) -> io::Result<bool> {
         self.freeze(scope)?;
@@ -225,20 +242,14 @@ impl Systemd {
             if !name.ends_with(".scope") {
                 continue;
             }
-            let read = |file: &str| fs::read_to_string(entry.path().join(file)).unwrap_or_default();
-            let field = |file: &str, key: &str| {
-                read(file)
-                    .lines()
-                    .find_map(|line| line.strip_prefix(key)?.trim().parse::<u64>().ok())
-                    .unwrap_or(0)
-            };
+            let field = |file: &str, key: &str| read_field(&entry.path().join(file), key);
             if field("cgroup.events", "populated ") == 0 {
                 continue;
             }
             scopes.push(ScopeInfo {
                 scope: name,
                 used_mb: field("memory.stat", "anon ") >> 20,
-                oom_kills: field("memory.events", "oom_kill "),
+                oom_kills: read_kills(&entry.path()),
                 frozen: field("cgroup.events", "frozen ") == 1,
             });
         }

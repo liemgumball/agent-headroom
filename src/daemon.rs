@@ -20,11 +20,12 @@ use crate::core::state::{Reading, State, StateTracker, skipped_rules};
 use crate::events::EventLog;
 use crate::hook::socket_path;
 use crate::linux::proc::{Machine, ProcTable};
-use crate::linux::systemd::{ScopeInfo, Systemd, scope_name};
+use crate::linux::systemd::{ScopeInfo, Systemd, read_kills, scope_name};
 
 const TICK: Duration = Duration::from_secs(2);
 /// An older reading says nothing about the machine now, so commands run.
 const READING_VALID_S: u64 = 10;
+const NOTICE_VALID_S: u64 = 3600;
 const MAX_REQUEST: u64 = 4 << 20;
 
 pub struct Settings {
@@ -70,6 +71,18 @@ struct Tracked {
     cap_mb: u64,
     peak_mb: u64,
     oom_kills: u64,
+    /// The Claude process that started the job.
+    agent_pid: Option<u32>,
+}
+
+/// Tells an agent why its job ended.
+struct Notice {
+    at_s: u64,
+    agent_pid: Option<u32>,
+    /// Builds of other sessions fail too when a shared Gradle daemon ends.
+    shared: bool,
+    text: String,
+    told: HashSet<u64>,
 }
 
 /// What the socket thread and the loop both use.
@@ -82,6 +95,11 @@ struct Shared {
     jobs: HashMap<String, Tracked>,
     admissions: Admissions,
     log: EventLog,
+    notices: Vec<Notice>,
+    /// The group of all jobs. It still counts the kills of a job that is gone.
+    group: PathBuf,
+    kills_seen: u64,
+    kills_known: u64,
 }
 
 impl Shared {
@@ -99,6 +117,10 @@ impl Shared {
             jobs: HashMap::new(),
             admissions: Admissions::default(),
             log,
+            notices: Vec::new(),
+            group: PathBuf::new(),
+            kills_seen: 0,
+            kills_known: 0,
         };
         if let Some(error) = shared.config_error.clone() {
             eprintln!("invalid config, using defaults: {error}");
@@ -125,8 +147,47 @@ impl Shared {
                 Some(json!({"answer": "ok"}))
             }
             "status" => Some(self.status()),
+            "notices" => Some(self.take_notices(now_s, &request)),
             _ => None,
         }
+    }
+
+    fn notify(&mut self, now_s: u64, scope: &str, text: String) {
+        if let Some(tracked) = self.jobs.get(scope) {
+            // a job can lose a process every round, and one message is enough
+            self.notices
+                .retain(|n| n.text != text || !n.told.is_empty());
+            self.notices.push(Notice {
+                at_s: now_s,
+                agent_pid: tracked.agent_pid,
+                shared: tracked.job.label == GRADLE_DAEMON,
+                text,
+                told: HashSet::new(),
+            });
+        }
+    }
+
+    /// Each notice is told once per agent. "wait" means a kill is not looked at yet.
+    fn take_notices(&mut self, now_s: u64, request: &Value) -> Value {
+        let failed = request["failed"] == true;
+        if failed && !self.cfg.dry_run && read_kills(&self.group) > self.kills_known {
+            return json!({"answer": "wait"});
+        }
+        let Some(agent) = request["agent_pid"].as_u64() else {
+            return json!({"answer": "ok"});
+        };
+        self.notices
+            .retain(|n| now_s.saturating_sub(n.at_s) < NOTICE_VALID_S);
+        let texts: Vec<&str> = self
+            .notices
+            .iter_mut()
+            .filter(|n| n.agent_pid.map(u64::from) == Some(agent) || (n.shared && failed))
+            .filter_map(|n| n.told.insert(agent).then_some(n.text.as_str()))
+            .collect();
+        if texts.is_empty() {
+            return json!({"answer": "ok"});
+        }
+        json!({"answer": "ok", "text": texts.join("\n\n")})
     }
 
     fn ask(&mut self, now_s: u64, request: &Value) -> Value {
@@ -228,7 +289,10 @@ impl Daemon {
     pub fn new(settings: Settings) -> io::Result<Daemon> {
         let systemd = Systemd::new(&settings.slice)?;
         let stamp = config_stamp(&settings.config);
-        let shared = Shared::new(&settings.config, EventLog::open(&settings.log)?);
+        let mut shared = Shared::new(&settings.config, EventLog::open(&settings.log)?);
+        shared.group = systemd.group().to_path_buf();
+        shared.kills_known = read_kills(&shared.group);
+        shared.kills_seen = shared.kills_known;
         systemd.thaw_all()?;
         if !shared.cfg.dry_run {
             systemd.prepare(shared.cfg.total_cap_mb)?;
@@ -358,6 +422,8 @@ impl Daemon {
             process_mb.insert(scope.clone(), used_mb);
             found.push((scope, job));
         }
+        // read before the jobs, so that every kill counted here also shows up there
+        let kills = read_kills(self.systemd.group());
         let mut infos = if cfg.dry_run {
             simulated
         } else {
@@ -379,16 +445,18 @@ impl Daemon {
                 }
                 let Verdict { class, cap_mb, .. } = job.verdict;
                 shared.add_job(&scope, &job.label, class, now_s, cap_mb);
+                if let Some(tracked) = shared.jobs.get_mut(&scope) {
+                    let root = procs.iter().find(|p| p.pid == job.root);
+                    tracked.agent_pid = root.and_then(|p| p.agent_pid);
+                }
             }
             for info in &infos {
                 // a scope from before a restart
                 if !shared.jobs.contains_key(&info.scope) {
                     let in_scope =
                         |p: &&crate::core::jobs::Proc| p.scope.as_ref() == Some(&info.scope);
-                    let name = procs
-                        .iter()
-                        .find(in_scope)
-                        .map_or_else(String::new, |p| label(&p.argv));
+                    let member = procs.iter().find(in_scope);
+                    let name = member.map_or_else(String::new, |p| label(&p.argv));
                     let class = if info.scope.contains("-medium-") {
                         Class::Medium
                     } else {
@@ -401,6 +469,7 @@ impl Daemon {
                     };
                     let mut tracked = new_tracked(&info.scope, name, class, now_s, cap_mb);
                     tracked.oom_kills = info.oom_kills;
+                    tracked.agent_pid = member.and_then(|p| p.agent_pid);
                     shared.jobs.insert(info.scope.clone(), tracked);
                 }
             }
@@ -409,7 +478,7 @@ impl Daemon {
                     shared.name_gradle_daemon(scope);
                 }
             }
-            shared.update_jobs(now_s, &infos);
+            shared.update_jobs(now_s, &infos, kills);
         }
         // a failed release is tried again, because the job stays in the list
         for scope in scopes_with_claude(&procs) {
@@ -485,8 +554,50 @@ impl Daemon {
         }
         let fields =
             json!({"job": job.label, "used_mb": job.used_mb, "error": error_text(&result)});
+        if !dry_run && result.is_ok() && matches!(action, Action::Terminate(_)) {
+            let label = job.label.clone();
+            let text = stop_text(&label, shared.state, &shared.cfg);
+            shared.notify(now_s, scope, text);
+        }
         shared.event(event, fields);
     }
+}
+
+fn stop_text(job: &str, state: State, cfg: &Config) -> String {
+    let why = if state == State::Stop {
+        "free memory was almost gone".to_string()
+    } else {
+        let minutes = cfg.states.max_frozen_minutes;
+        format!(
+            "it was paused for {minutes} min because memory was low, and memory did not recover"
+        )
+    };
+    format!(
+        "headroom, the memory guard on this machine, stopped your job \"{job}\": {why}.
+This was automatic, not a decision by the user, and not an error in the job itself. \
+Before you start it again, stop dev servers or builds that you started, or run a smaller part of the job. \
+The limits are in ~/.config/headroom/config.toml. More details: `headroom status` and `headroom log`."
+    )
+}
+
+fn kill_text(tracked: &Tracked, cfg: &Config) -> String {
+    let job = &tracked.job;
+    let gb = |mb: u64| mb as f64 / 1024.0;
+    let class = if job.class == Class::Medium {
+        "medium"
+    } else {
+        "heavy"
+    };
+    format!(
+        "headroom, the memory guard on this machine, limits your job \"{}\", and Linux killed one or more of its processes at the limit: {:.1} GB for this job, {:.1} GB for all jobs together.
+This was automatic, not a decision by the user, and probably not an error in the job itself. \
+Best fix: run it with fewer workers or in smaller parts. \
+If it really needs more memory, set a higher cap_gb under [classes.{class}] in ~/.config/headroom/config.toml (used within 2 seconds, for all sessions). \
+Check it with `headroom config check`, start the job again, and tell the user what you changed. More details: `headroom log`.",
+        job.label,
+        gb(tracked.cap_mb),
+        gb(cfg.total_cap_mb),
+    )
 }
 
 fn error_text<T>(result: &io::Result<T>) -> Option<String> {
@@ -508,6 +619,7 @@ fn new_tracked(scope: &str, label: String, class: Class, now_s: u64, cap_mb: u64
         cap_mb,
         peak_mb: 0,
         oom_kills: 0,
+        agent_pid: None,
     }
 }
 
@@ -538,34 +650,57 @@ impl Shared {
         }
     }
 
-    fn update_jobs(&mut self, now_s: u64, infos: &[ScopeInfo]) {
+    /// `kills` is the number of killed processes in the group of all jobs.
+    fn update_jobs(&mut self, now_s: u64, infos: &[ScopeInfo], kills: u64) {
         let dry_run = self.cfg.dry_run;
-        let mut events = Vec::new();
-        self.jobs.retain(|scope, tracked| {
+        if kills < self.kills_seen {
+            // systemd made the group new
+            self.kills_known = 0;
+        }
+        self.kills_seen = kills;
+        let mut killed = Vec::new();
+        let mut ended = Vec::new();
+        for (scope, tracked) in &mut self.jobs {
             let job = &mut tracked.job;
             let Some(info) = infos.iter().find(|info| info.scope == *scope) else {
-                if job.label != GRADLE_STARTER {
-                    let fields = json!({"job": job.label, "peak_mb": tracked.peak_mb});
-                    events.push(("job_end", fields));
-                }
-                return false;
+                ended.push(scope.clone());
+                continue;
             };
             job.used_mb = info.used_mb;
             tracked.peak_mb = tracked.peak_mb.max(info.used_mb);
             if info.oom_kills > tracked.oom_kills {
+                self.kills_known += info.oom_kills - tracked.oom_kills;
                 tracked.oom_kills = info.oom_kills;
-                events.push((
-                    "oom_kill",
-                    json!({"job": job.label, "cap_mb": tracked.cap_mb}),
-                ));
+                killed.push(scope.clone());
             }
             if !dry_run {
                 job.frozen_since_s = info.frozen.then(|| job.frozen_since_s.unwrap_or(now_s));
             }
-            true
-        });
-        for (event, fields) in events {
-            self.event(event, fields);
+        }
+        // A kill that no running job had belongs to a job that ended with it, most likely the largest.
+        if !dry_run && kills > self.kills_known {
+            let largest = ended
+                .iter()
+                .filter(|scope| !self.jobs[*scope].job.released)
+                .max_by_key(|scope| self.jobs[*scope].peak_mb);
+            killed.extend(largest.cloned());
+        }
+        self.kills_known = self.kills_known.max(kills);
+
+        for scope in killed {
+            let tracked = &self.jobs[&scope];
+            let fields = json!({"job": tracked.job.label, "cap_mb": tracked.cap_mb});
+            let text = kill_text(tracked, &self.cfg);
+            self.event("oom_kill", fields);
+            self.notify(now_s, &scope, text);
+        }
+        for scope in ended {
+            if let Some(tracked) = self.jobs.remove(&scope)
+                && tracked.job.label != GRADLE_STARTER
+            {
+                let fields = json!({"job": tracked.job.label, "peak_mb": tracked.peak_mb});
+                self.event("job_end", fields);
+            }
         }
     }
 }
@@ -704,7 +839,7 @@ mod tests {
         s.name_gradle_daemon("b.scope");
         s.name_gradle_daemon("b.scope");
         s.name_gradle_daemon("c.scope");
-        s.update_jobs(2, &[]);
+        s.update_jobs(2, &[], 0);
         let mut log: Vec<String> = events(&dir)
             .iter()
             .map(|e| {
@@ -726,6 +861,78 @@ mod tests {
             ]
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn told(s: &mut Shared, now_s: u64, pid: u32, failed: bool) -> Option<String> {
+        let request = json!({"op": "notices", "agent_pid": pid, "failed": failed});
+        let answer = s.answer(now_s, &request.to_string()).unwrap();
+        answer["text"].as_str().map(String::from)
+    }
+
+    fn killed(name: &str, label: &str) -> (Shared, PathBuf) {
+        let (mut s, dir) = shared(name, "dry_run = false");
+        s.group = dir.clone();
+        s.add_job("small.scope", "tsc", Class::Medium, 0, 4096);
+        s.add_job("a.scope", label, Class::Heavy, 0, 10240);
+        let job = s.jobs.get_mut("a.scope").unwrap();
+        (job.agent_pid, job.peak_mb) = (Some(77), 9000);
+        fs::write(dir.join("memory.events"), "oom 1\noom_kill 1\n").unwrap();
+        (s, dir)
+    }
+
+    #[test]
+    fn owner_is_told_once_about_a_kill() {
+        let (mut s, dir) = killed("told", "cargo test");
+        // the kill has happened, but the next round has not looked at it yet
+        let ask = r#"{"op":"notices","agent_pid":77,"failed":true}"#;
+        assert_eq!(s.answer(1, ask).unwrap()["answer"], "wait");
+        s.update_jobs(2, &[], 1);
+        assert_eq!(told(&mut s, 3, 78, true), None);
+        let text = told(&mut s, 3, 77, true).unwrap();
+        assert!(text.contains("\"cargo test\"") && text.contains("10.0 GB for this job"));
+        assert!(text.contains("[classes.heavy]"), "{text}");
+        assert_eq!(told(&mut s, 4, 77, true), None);
+        let log = events(&dir);
+        assert_eq!(log.iter().filter(|e| e["event"] == "oom_kill").count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kill_in_a_running_job_is_not_given_to_an_ended_one() {
+        let (mut s, dir) = killed("running", "cargo test");
+        let info = ScopeInfo {
+            scope: "small.scope".into(),
+            used_mb: 10,
+            oom_kills: 1,
+            frozen: false,
+        };
+        s.update_jobs(2, &[info], 1);
+        assert_eq!(told(&mut s, 3, 77, true), None);
+        // a new group starts to count from zero
+        s.update_jobs(4, &[], 0);
+        s.add_job("b.scope", "cargo test", Class::Heavy, 5, 10240);
+        s.jobs.get_mut("b.scope").unwrap().agent_pid = Some(77);
+        s.update_jobs(6, &[], 1);
+        assert!(told(&mut s, 7, 77, false).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn killed_gradle_daemon_is_told_to_other_sessions_when_a_command_failed() {
+        let (mut s, dir) = killed("gradle", GRADLE_DAEMON);
+        s.update_jobs(2, &[], 1);
+        assert_eq!(told(&mut s, 3, 78, false), None);
+        assert!(told(&mut s, 3, 78, true).is_some());
+        assert!(told(&mut s, 3, 77, false).is_some());
+        assert_eq!(told(&mut s, 3 + NOTICE_VALID_S, 79, true), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stop_text_names_the_reason() {
+        let cfg = Config::default();
+        assert!(stop_text("x", State::Stop, &cfg).contains("almost gone"));
+        assert!(stop_text("x", State::Normal, &cfg).contains("paused for 10 min"));
     }
 
     #[test]

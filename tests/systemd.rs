@@ -325,6 +325,21 @@ time.sleep(31)";
 
 #[test]
 #[ignore = "needs systemd"]
+fn kill_that_ends_the_whole_job_is_logged() {
+    let code = "import time; time.sleep(1.5); x = bytearray(1500 << 20); time.sleep(30)";
+    let mut child = start_marked("python3", &["-c", code]);
+    let config = "dry_run = false\ntotal_cap_gb = 4\n[classes.heavy]\nexpected_gb = 1\ncap_gb = 1\n\
+                  [[commands]]\nmatch = \"python3 -c*\"\nclass = \"heavy\"";
+    let mut live = Live::new("killed", config, &[child.0.id()]);
+    live.daemon.tick(0).unwrap();
+    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
+    live.daemon.tick(2).unwrap();
+    live.daemon.tick(4).unwrap();
+    assert_eq!(live.events(), ["cap", "oom_kill", "job_end"]);
+}
+
+#[test]
+#[ignore = "needs systemd"]
 fn restart_adopts_and_thaws() {
     let child = start("sleep", &["31"]);
     let systemd = systemd();

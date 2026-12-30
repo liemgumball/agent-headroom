@@ -288,7 +288,7 @@ If `stop` is off, frozen jobs stay frozen until memory recovers or the user acts
 ### Configuration and log
 
 - `~/.config/headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid at startup, the service reports it and uses defaults. After an invalid edit, it keeps the last valid settings.
-- `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
+- `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. When a job is stopped or loses a process at its limit, the agent that started it is told once, through the hook: after its failed command, or at its next Bash command. Other sessions are told about a shared Gradle daemon when one of their commands fails. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
 - When a Claude process group disappears, the service logs the last known machine state.
 
 ### Rust

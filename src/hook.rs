@@ -7,8 +7,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::core::jobs::is_claude_name;
+use crate::linux::proc::read_stat;
+
 const TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_ANSWER: u64 = 1 << 20;
+const FAILED_EVENT: &str = "PostToolUseFailure";
+const NOTICE_LIMIT: Duration = Duration::from_secs(5);
+const NOTICE_RETRY: Duration = Duration::from_millis(200);
 
 pub fn socket_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("HEADROOM_SOCKET") {
@@ -43,6 +49,38 @@ pub fn request(socket: &Path, body: &Value) -> io::Result<Value> {
     })
 }
 
+/// The Claude process that runs this hook.
+fn agent_pid() -> Option<u32> {
+    let mut pid = std::os::unix::process::parent_id();
+    loop {
+        let (parent, _, name) = read_stat(&PathBuf::from(format!("/proc/{pid}")))?;
+        if is_claude_name(&name) {
+            return Some(pid);
+        }
+        pid = parent;
+    }
+}
+
+/// Tells the agent why an earlier job was killed or stopped. After a failed command it waits
+/// for the service to look at a new kill.
+fn notice(event: &str, socket: &Path) -> Option<String> {
+    let failed = event == FAILED_EVENT;
+    let ask = json!({"op": "notices", "agent_pid": agent_pid(), "failed": failed});
+    let start = Instant::now();
+    loop {
+        let answer = request(socket, &ask).ok()?;
+        if answer["answer"] == "wait" && start.elapsed() < NOTICE_LIMIT {
+            sleep(NOTICE_RETRY);
+            continue;
+        }
+        let output = json!({"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": answer["text"].as_str()?,
+        }});
+        return Some(output.to_string());
+    }
+}
+
 fn refusal(waited_s: u64, reason: &str) -> String {
     format!(
         "headroom, the memory guard on this machine, did not run this command after waiting {waited_s} s: {reason}
@@ -57,7 +95,7 @@ It is used within 2 seconds, for all sessions. Check it with `headroom config ch
     )
 }
 
-/// Returns the refusal for Claude Code, or `None` to let the command run.
+/// Returns the refusal or a message for Claude Code, or `None` to let the command run.
 /// Every problem with the input or the service lets the command run.
 /// `limit` is used when the service does not say how long to wait.
 pub fn run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Option<String> {
@@ -65,13 +103,16 @@ pub fn run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Opti
     if input["tool_name"] != "Bash" {
         return None;
     }
+    if input["hook_event_name"] == FAILED_EVENT {
+        return notice(FAILED_EVENT, socket);
+    }
     let command = input["tool_input"]["command"].as_str()?;
     let start = Instant::now();
     for attempt in 0.. {
         let ask = json!({"op": "ask", "command": command, "attempt": attempt});
         let answer = request(socket, &ask).ok()?;
         if answer["answer"] != "wait" {
-            return None;
+            return notice("PreToolUse", socket);
         }
         let limit = answer["max_wait_s"]
             .as_u64()
