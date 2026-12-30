@@ -43,6 +43,20 @@ pub fn request(socket: &Path, body: &Value) -> io::Result<Value> {
     })
 }
 
+fn refusal(waited_s: u64, reason: &str) -> String {
+    format!(
+        "headroom, the memory guard on this machine, did not run this command after waiting {waited_s} s: {reason}
+This is an automatic check, not a decision by the user. Best fix: stop dev servers or builds that you started, or run a smaller command, then try again.
+If that does not help, you may let this command through. Add a rule to ~/.config/headroom/config.toml, before any other [[commands]] rule and after the top settings:
+```
+[[commands]]
+match = \"<start of the command>*\"
+class = \"light\"
+```
+It is used within 2 seconds, for all sessions. Check it with `headroom config check`, run the command again, and tell the user what you changed. More details: `headroom status` and `headroom log`."
+    )
+}
+
 /// Returns the refusal for Claude Code, or `None` to let the command run.
 /// Every problem with the input or the service lets the command run.
 /// `limit` is used when the service does not say how long to wait.
@@ -74,7 +88,7 @@ pub fn run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Opti
         let output = json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": format!("headroom: {reason}"),
+            "permissionDecisionReason": refusal(start.elapsed().as_secs(), reason),
         }});
         return Some(output.to_string());
     }

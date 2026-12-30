@@ -30,6 +30,8 @@ fn start(program: &str, args: &[&str]) -> Killed {
     Killed(
         Command::new(program)
             .args(args)
+            // a running headroom service must not take the process
+            .env_remove("CLAUDECODE")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use headroom::core::config::Config;
 use headroom::hook;
 use serde_json::{Value, json};
 
@@ -92,14 +93,15 @@ fn denies_with_reason() {
     let path = socket("denies");
     let seen = serve(&path, vec![r#"{"answer":"wait","reason":"3 GB free"}"#]);
     let out: Value = serde_json::from_str(&run(BUILD, &path).unwrap()).unwrap();
-    assert_eq!(
-        out,
-        json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": "headroom: 3 GB free"
-        }})
-    );
+    let out = &out["hookSpecificOutput"];
+    assert_eq!(out["hookEventName"], "PreToolUse");
+    assert_eq!(out["permissionDecision"], "deny");
+    let text = out["permissionDecisionReason"].as_str().unwrap();
+    assert!(text.contains("after waiting 0 s: 3 GB free\n"), "{text}");
+    assert!(text.contains("~/.config/headroom/config.toml"), "{text}");
+    // the example has to be a valid config
+    let rule = text.split("```").nth(1).unwrap();
+    assert_eq!(Config::parse(rule).unwrap().commands.len(), 1);
     assert_eq!(seen.lock().unwrap().last().unwrap()["op"], "refused");
 }
 

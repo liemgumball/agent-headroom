@@ -169,7 +169,7 @@ User rules are checked before the built-in rules. The log records the highest me
 2. Find the class. For `light` and `unknown`, exit 0 with no output.
 3. Otherwise ask the service through a Unix socket in `$XDG_RUNTIME_DIR`.
 4. If the service says wait, ask again every 5 seconds for up to `max_wait_minutes` (default 5).
-5. If the limit is still exceeded, return `permissionDecision: "deny"` with a reason, for example: "3 GB free. Stop a dev server or retry later."
+5. If the limit is still exceeded, return `permissionDecision: "deny"` with a reason, for example: "3 GB free. Stop a dev server or retry later." The text also says that this is an automatic check and how to allow the command in the config.
 
 The hook never returns `allow` and never changes the command. If the service does not answer, the hook lets the command through. The hook timeout in `settings.json` is 330 seconds.
 
