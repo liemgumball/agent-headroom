@@ -1,8 +1,8 @@
-# headroom
+# agent-headroom
 
-Linux service and Claude Code hook that keep Claude alive when agent jobs use too much memory. Design: `docs/superpowers/specs/2026-12-28-headroom-design.md`. Update it and `README.md` when behavior changes.
+Linux service and Claude Code hook that keep Claude alive when agent jobs use too much memory. Design: `docs/superpowers/specs/2026-12-28-agent-headroom-design.md`. Update it and `README.md` when behavior changes.
 
-**headroom may be live on this machine.** If it is, a bad build in `~/.local/bin` affects all Claude sessions. Install only when the user asks, with the steps in `.claude/skills/install-headroom/SKILL.md`.
+**agent-headroom may be live on this machine.** If it is, a bad build in `~/.local/bin` affects all Claude sessions. Install only when the user asks, with the steps in `.claude/skills/install-agent-headroom/SKILL.md`.
 
 ## Commands
 
@@ -25,7 +25,7 @@ Run all three before a commit. The systemd tests are the only ones that use real
 
 - The hook fails open: any error lets the command run. It never prints `allow`, only `deny` or a message.
 - Never pause, stop or limit Claude or a parent of Claude.
-- Tests use `headroomtest.slice`, never `headroom.slice`. Start test processes without `CLAUDECODE`, or the live service takes them.
+- Tests use `agentheadroomtest.slice`, never `agentheadroom.slice`. Start test processes without `CLAUDECODE`, or the live service takes them.
 - The service stays under 1% of one CPU core and 15 MB of memory. Measure after changes to the loop.
 - Dependencies are `serde`, `serde_json` and `toml`. Do not add others.
 - Never log full command lines, they can hold secrets.

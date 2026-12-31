@@ -221,7 +221,8 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("headroom-{}-{name}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("agent-headroom-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
             Fixture(root)
@@ -244,7 +245,7 @@ mod tests {
             );
             self.write(
                 &format!("{pid}/cgroup"),
-                "0::/u/headroom.slice/headroom-heavy-5-1.scope\n",
+                "0::/u/agentheadroom.slice/agentheadroom-heavy-5-1.scope\n",
             );
         }
     }
@@ -297,7 +298,7 @@ mod tests {
         let f = Fixture::new("name");
         f.process(12, "a) (b", "java\0-jar\0x y.jar\0", AGENT);
         f.write("not-a-pid/stat", "x");
-        let procs = ProcTable::new(&f.0, "headroom.slice").scan();
+        let procs = ProcTable::new(&f.0, "agentheadroom.slice").scan();
         assert_eq!(procs.len(), 1);
         let p = &procs[0];
         assert_eq!(
@@ -306,7 +307,7 @@ mod tests {
         );
         assert_eq!(p.argv, ["java", "-jar", "x y.jar"]);
         assert_eq!((p.anon_mb, p.agent_pid), (200, Some(77)));
-        assert_eq!(p.scope.as_deref(), Some("headroom-heavy-5-1.scope"));
+        assert_eq!(p.scope.as_deref(), Some("agentheadroom-heavy-5-1.scope"));
     }
 
     #[test]
@@ -316,7 +317,7 @@ mod tests {
         f.process(2, "node", "node\0", "CLAUDE_PID=77\0");
         f.process(3, "node", "node\0", "XCLAUDECODE=1\0CLAUDE_PID=77\0");
         f.process(4, "node", "node\0", AGENT);
-        let mut marked: Vec<u32> = ProcTable::new(&f.0, "headroom.slice")
+        let mut marked: Vec<u32> = ProcTable::new(&f.0, "agentheadroom.slice")
             .scan()
             .iter()
             .filter(|p| p.agent_pid.is_some())
@@ -330,7 +331,7 @@ mod tests {
     fn environment_read_again_after_exec() {
         let f = Fixture::new("exec");
         f.process(4, "claude", "claude\0", "PATH=/bin\0");
-        let mut table = ProcTable::new(&f.0, "headroom.slice");
+        let mut table = ProcTable::new(&f.0, "agentheadroom.slice");
         assert_eq!(table.scan()[0].agent_pid, None);
         f.process(4, "zsh", "zsh\0-c\0x\0", AGENT);
         assert_eq!(table.scan()[0].agent_pid, Some(77));
@@ -340,14 +341,20 @@ mod tests {
     fn released_scope_outside_the_slice_counts_as_scope() {
         let f = Fixture::new("released");
         f.process(4, "java", "java\0", AGENT);
-        f.write("4/cgroup", "0::/u/app.slice/headroom-released-4-1.scope\n");
-        let procs = ProcTable::new(&f.0, "headroom.slice").scan();
+        f.write(
+            "4/cgroup",
+            "0::/u/app.slice/agentheadroom-released-4-1.scope\n",
+        );
+        let procs = ProcTable::new(&f.0, "agentheadroom.slice").scan();
         assert_eq!(
             procs[0].scope.as_deref(),
-            Some("headroom-released-4-1.scope")
+            Some("agentheadroom-released-4-1.scope")
         );
         f.write("4/cgroup", "0::/u/app.slice/app-Claude.scope\n");
-        assert_eq!(ProcTable::new(&f.0, "headroom.slice").scan()[0].scope, None);
+        assert_eq!(
+            ProcTable::new(&f.0, "agentheadroom.slice").scan()[0].scope,
+            None
+        );
     }
 
     /// Three processes of 200 MB each, which share most of it.
@@ -365,7 +372,7 @@ mod tests {
     }
 
     fn total_mb(f: &Fixture) -> u64 {
-        let procs = ProcTable::new(&f.0, "headroom.slice").scan();
+        let procs = ProcTable::new(&f.0, "agentheadroom.slice").scan();
         procs.iter().map(|p| p.anon_mb).sum()
     }
 

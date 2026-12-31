@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn log_rotates_above_5_mb() {
-        let dir = std::env::temp_dir().join(format!("headroom-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("agent-headroom-log-{}", std::process::id()));
         let path = dir.join("state/events.jsonl");
         let mut log = EventLog::open(&path).unwrap();
         log.write("cap", json!({"job": "java x"}));

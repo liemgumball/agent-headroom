@@ -15,7 +15,7 @@ pub struct Proc {
     pub anon_mb: u64,
     /// `CLAUDE_PID`, only when `CLAUDECODE=1` is set too.
     pub agent_pid: Option<u32>,
-    /// The headroom scope this process is already in.
+    /// The agent-headroom scope this process is already in.
     pub scope: Option<String>,
     pub cgroup: String,
 }
@@ -405,15 +405,18 @@ mod tests {
     #[test]
     fn already_guarded_is_ignored() {
         let mut java = p(12, 1, "java x", 80, M);
-        java.scope = Some("headroom-heavy-12-1.scope".into());
+        java.scope = Some("agentheadroom-heavy-12-1.scope".into());
         assert!(find(&[java]).is_empty());
     }
 
     #[test]
     fn claude_inside_scope_is_reported() {
         let mut claude = p(14, 1, "claude", 80, M);
-        claude.scope = Some("headroom-heavy-12-1.scope".into());
-        assert_eq!(scopes_with_claude(&[claude]), ["headroom-heavy-12-1.scope"]);
+        claude.scope = Some("agentheadroom-heavy-12-1.scope".into());
+        assert_eq!(
+            scopes_with_claude(&[claude]),
+            ["agentheadroom-heavy-12-1.scope"]
+        );
         assert!(scopes_with_claude(&[p(14, 1, "claude", 80, M)]).is_empty());
     }
 

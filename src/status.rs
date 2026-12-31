@@ -162,7 +162,7 @@ pub fn log(events: &str, max: usize, color: bool) -> Vec<String> {
     out
 }
 
-/// The text of `headroom status`. `events` is the content of the event log.
+/// The text of `agent-headroom status`. `events` is the content of the event log.
 pub fn render(status: &Value, events: &str, color: bool) -> String {
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
     let mut out = Vec::new();
@@ -260,7 +260,7 @@ fn rules_text(name: &str, rules: &StateRules) -> String {
     format!("{name}: {}", blocks.join(", or "))
 }
 
-/// The text of `headroom config check`, or the reason why the file is invalid.
+/// The text of `agent-headroom config check`, or the reason why the file is invalid.
 pub fn check(path: &Path, reading: &Reading) -> Result<String, String> {
     let cfg: Config = load_config(path)?;
     let states = &cfg.states;
@@ -436,7 +436,8 @@ mod tests {
 
     #[test]
     fn check_reports_invalid_file_and_prints_final_rules() {
-        let path = std::env::temp_dir().join(format!("headroom-check-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("agent-headroom-check-{}.toml", std::process::id()));
         let reading = Reading {
             available_mb: 5000,
             swap_used_percent: Some(10.0),

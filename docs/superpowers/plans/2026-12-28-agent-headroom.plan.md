@@ -1,4 +1,4 @@
-# headroom Release 1 Implementation Plan
+# agent-headroom Release 1 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,17 +8,17 @@
 
 **Tech Stack:** Rust 2024 edition, `serde`, `serde_json`, `toml`, systemd user units, cgroup v2.
 
-**Spec:** `docs/superpowers/specs/2026-12-28-headroom-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-28-agent-headroom-design.md`
 
 ## How to execute this plan
 
-1. Create `~/dev/personal/headroom`, run `git init`, and copy the spec and this plan into its `docs/superpowers/`.
+1. Create `~/dev/personal/agent-headroom`, run `git init`, and copy the spec and this plan into its `docs/superpowers/`.
 2. Do tasks 1 to 8 in order. Each one ends with passing tests and a commit.
 3. Stop after task 8. Installing the service and editing `~/.claude/settings.json` need the user's approval.
 
 ## Global Constraints
 
-- Linux only. `src/lib.rs` has `#[cfg(not(target_os = "linux"))] compile_error!("headroom supports only Linux in this release");`. No empty macOS or Windows code.
+- Linux only. `src/lib.rs` has `#[cfg(not(target_os = "linux"))] compile_error!("agent-headroom supports only Linux in this release");`. No empty macOS or Windows code.
 - Dependencies: `serde` (with `derive`), `serde_json`, `toml`. No others. Threads, no async runtime.
 - `src/core/` never reads files, starts programs or reads the clock. Time comes in as `now_s: u64` (monotonic seconds).
 - 1 GB is 1024 MB. Config uses GB as decimals (`2.5`), code uses MB as `u64`.
@@ -26,7 +26,7 @@
 - Processes named `claude` or `claude-desktop` are never capped, paused or stopped.
 - The hook never prints `allow` or `updatedInput`. On any internal error it exits 0 with no output.
 - Service target: under 15 MB of memory and under 1% of one CPU core.
-- Tests: `cargo test -j 2 -- --test-threads=2`. Tests that need systemd are `#[ignore]` and run with `--ignored --test-threads=1`. They use `headroomtest.slice`, never `headroom.slice`.
+- Tests: `cargo test -j 2 -- --test-threads=2`. Tests that need systemd are `#[ignore]` and run with `--ignored --test-threads=1`. They use `agentheadroomtest.slice`, never `agentheadroom.slice`.
 - Before each commit: `cargo fmt --check` and `cargo clippy -j 2 --all-targets -- -D warnings`.
 - Code comments explain complex logic only. Do not push.
 
@@ -52,7 +52,7 @@
 | `src/linux/systemd.rs` | Cap, freeze, thaw, stop, list scopes |
 | `src/events.rs` | `events.jsonl` with rotation |
 | `src/daemon.rs`, `src/hook.rs`, `src/status.rs` | The commands |
-| `packaging/headroom.service`, `README.md` | Install material |
+| `packaging/agent-headroom.service`, `README.md` | Install material |
 
 ---
 
@@ -194,7 +194,7 @@ pub struct Admissions;  impl Admissions { pub fn new() -> Self;
 ```rust
 pub struct Proc { pub pid: u32, pub ppid: u32, pub start: u64, pub name: String, pub argv: Vec<String>,
                   pub anon_mb: u64, pub agent_pid: Option<u32>, pub scope: Option<String> }
-// agent_pid: CLAUDE_PID, only when CLAUDECODE=1 is also set. scope: headroom scope it is already in.
+// agent_pid: CLAUDE_PID, only when CLAUDECODE=1 is also set. scope: agent-headroom scope it is already in.
 pub struct NewJob { pub root: u32, pub members: Vec<(u32, u64)>, pub verdict: Verdict, pub label: String }  // members: pid, start
 pub fn is_claude(proc: &Proc) -> bool;                          // name is claude or claude-desktop
 pub fn find_new_jobs(cfg: &Config, procs: &[Proc]) -> Vec<NewJob>;
@@ -203,7 +203,7 @@ pub fn scopes_with_claude(procs: &[Proc]) -> Vec<String>;
 
 Rules:
 
-1. A process is a candidate if it has `agent_pid`, is not `claude`, is in no headroom scope, and its nearest `claude` ancestor (if any) has the pid `agent_pid`.
+1. A process is a candidate if it has `agent_pid`, is not `claude`, is in no agent-headroom scope, and its nearest `claude` ancestor (if any) has the pid `agent_pid`.
 2. The root of a named job is the topmost candidate in an unbroken chain of candidates whose own class is `medium` or `heavy`. The job takes the highest class in its tree.
 3. The root of a large unknown job is the topmost candidate of its chain, if it and its candidate descendants together use more than 2048 MB and none of them is a named job. It gets the `heavy` cap.
 4. Members are the root and its candidate descendants. The walk stops at `claude` processes.
@@ -221,7 +221,7 @@ Rules:
 | `small_unknown_is_ignored` | same with 100 MB each | no jobs |
 | `not_agent_is_ignored` | java 30, 9000 MB, no marker | no jobs |
 | `already_guarded_is_ignored` | java 12 with a scope | no jobs |
-| `claude_inside_scope_is_reported` | claude 14 with scope `headroom-heavy-12-1.scope` | `scopes_with_claude` returns it |
+| `claude_inside_scope_is_reported` | claude 14 with scope `agentheadroom-heavy-12-1.scope` | `scopes_with_claude` returns it |
 | `parent_cycle_ends` | 40 ↔ 41 as each other's parent | returns |
 
 - [ ] **Step 2: Run** `cargo test -j 2 jobs -- --test-threads=2`. Expected: compile error.
@@ -286,7 +286,7 @@ Values:
 - Cache the environment result per `(pid, start)` and read it again when `argv` changes, because a new process first shows its parent's environment.
 - Never keep or log environment values, except the number in `CLAUDE_PID`.
 - Slice: start it, then `systemctl --user set-property --runtime <slice> MemoryMax=<total> MemorySwapMax=0 CPUWeight=50`.
-- Scope name: `headroom-<class>-<pid>-<start>.scope`, with the slice's name as prefix in tests.
+- Scope name: `agentheadroom-<class>-<pid>-<start>.scope`, with the slice's name as prefix in tests.
 - `cap` checks each member's start time again, drops members that changed, and fails if the root changed. Then it runs this call, already tested on this machine, and writes `500` to each member's `oom_score_adj`:
 
 ```bash
@@ -310,7 +310,7 @@ busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freede
 
 - [ ] **Step 3: Run** `cargo test -j 2 -- --test-threads=2`. Expected: compile error.
 - [ ] **Step 4: Implement both files.**
-- [ ] **Step 5: Run** the same command, then `cargo test -j 2 --test systemd -- --ignored --test-threads=1`. Expected: all pass, and `systemctl --user list-units 'headroomtest*'` is empty.
+- [ ] **Step 5: Run** the same command, then `cargo test -j 2 --test systemd -- --ignored --test-threads=1`. Expected: all pass, and `systemctl --user list-units 'agentheadroomtest*'` is empty.
 - [ ] **Step 6: Commit** `feat: add Linux process and systemd layer`
 
 ---
@@ -323,7 +323,7 @@ busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freede
 
 ```rust
 pub struct EventLog;  impl EventLog { pub fn open(path: PathBuf) -> io::Result<Self>; pub fn write(&mut self, event: &str, fields: serde_json::Value); }
-pub fn socket_path() -> Option<PathBuf>;                       // $HEADROOM_SOCKET, else $XDG_RUNTIME_DIR/headroom.sock
+pub fn socket_path() -> Option<PathBuf>;                       // $AGENT_HEADROOM_SOCKET, else $XDG_RUNTIME_DIR/agent-headroom.sock
 pub fn hook::run(input: &str, socket: &Path, limit: Duration, retry: Duration) -> Option<String>;  // Some = deny JSON
 pub fn daemon::run(thaw_all_only: bool) -> io::Result<()>;
 ```
@@ -338,14 +338,14 @@ Protocol, one JSON line each way, one request per connection:
 
 **Hook:** reads stdin, connects with a 1 s read and write timeout, asks again every 5 s for up to 300 s, then sends `refused` and prints the deny JSON. The daemon does the classification, so the hook needs no config.
 
-**Paths and test overrides:** config `~/.config/headroom/config.toml` (`HEADROOM_CONFIG`), log folder `~/.local/state/headroom` (`HEADROOM_STATE_DIR`), slice `headroom.slice` (`HEADROOM_SLICE`).
+**Paths and test overrides:** config `~/.config/agent-headroom/config.toml` (`AGENT_HEADROOM_CONFIG`), log folder `~/.local/state/agent-headroom` (`AGENT_HEADROOM_STATE_DIR`), slice `agentheadroom.slice` (`AGENT_HEADROOM_SLICE`).
 
 **Daemon loop, every 2 s:** read the machine; scan processes; release scopes that contain `claude`; cap new jobs; run `Policy`; log. The socket thread shares state through one `Mutex`. Never hold it while a `systemctl` or `busctl` call runs.
 
 - Socket file mode is 0600. Remove an old socket file only if nothing answers on it.
 - The config is read once at startup. An invalid config means defaults and is logged.
 - At startup, adopt existing scopes from `Systemd::scopes()`, and thaw frozen ones.
-- `headroom daemon --thaw-all` only thaws and exits. The service file uses it in `ExecStopPost`.
+- `agent-headroom daemon --thaw-all` only thaws and exits. The service file uses it in `ExecStopPost`.
 - **Events:** `hold`, `refused`, `cap`, `pause`, `resume`, `stop`, `kill`, `oom_kill`, `job_end` (with peak memory), `release`, `config_error`, `claude_ended`. Each has the time, machine reading, state, `dry_run` and the affected job. Commands are cut to program name and first argument.
 - `claude_ended`: a cgroup that held a `claude` or `claude-desktop` process in the last scan holds none now. Log the last reading before it.
 - Rotation: above 5 MB, rename to `events.jsonl.1`, replacing the old one.
@@ -365,7 +365,7 @@ And inline: `log_rotates_above_5_mb`, `log_cuts_command` (`curl -H "token"` is l
 - [ ] **Step 2: Run** `cargo test -j 2 -- --test-threads=2`. Expected: compile error.
 - [ ] **Step 3: Implement.** Split the loop body into `fn tick(&mut self, now_s: u64)`, so tests can call it.
 - [ ] **Step 4: Run again.** Expected: all pass.
-- [ ] **Step 5: Restart and safety tests.** `restart_adopts_and_thaws` (`#[ignore]`): freeze a scope in `headroomtest.slice`, start the daemon, and assert that the scope is thawed and listed as a job. `limits_exceeded_touches_only_the_job` (`#[ignore]`): start the daemon with the overrides above, `dry_run = false`, and a pause rule that always matches. Start one marked `sleep` classed as `heavy` by a user rule, and one unmarked `sleep`. Limit the scan to those two pids with the test-only variable `HEADROOM_TEST_PIDS`. Both tests are in `tests/systemd.rs`. Assert that the marked one is frozen, the unmarked one is in its old cgroup, and the marked one runs again after the daemon stops with `--thaw-all`.
+- [ ] **Step 5: Restart and safety tests.** `restart_adopts_and_thaws` (`#[ignore]`): freeze a scope in `agentheadroomtest.slice`, start the daemon, and assert that the scope is thawed and listed as a job. `limits_exceeded_touches_only_the_job` (`#[ignore]`): start the daemon with the overrides above, `dry_run = false`, and a pause rule that always matches. Start one marked `sleep` classed as `heavy` by a user rule, and one unmarked `sleep`. Limit the scan to those two pids with the test-only variable `AGENT_HEADROOM_TEST_PIDS`. Both tests are in `tests/systemd.rs`. Assert that the marked one is frozen, the unmarked one is in its old cgroup, and the marked one runs again after the daemon stops with `--thaw-all`.
 - [ ] **Step 6: Run** `cargo test -j 2 --test systemd -- --ignored --test-threads=1`. Expected: all pass.
 - [ ] **Step 7: Commit** `feat: add daemon and hook`
 
@@ -373,21 +373,21 @@ And inline: `log_rotates_above_5_mb`, `log_cuts_command` (`curl -H "token"` is l
 
 ### Task 8: Status, config check and install material
 
-**Files:** Create `src/status.rs`, `packaging/headroom.service`, `README.md`; modify `src/main.rs`.
+**Files:** Create `src/status.rs`, `packaging/agent-headroom.service`, `README.md`; modify `src/main.rs`.
 
-- `headroom status`: first line is `DRY RUN: nothing is capped, paused or stopped` when it applies. Then state, memory, swap, temperature, skipped rules, jobs (label, class, used and cap memory, running or frozen) and the last 10 events. If the daemon is not running, say so and exit 1.
-- `headroom config check`: works without the daemon. Prints errors, the final rules, and the state that applies now without the `for_seconds` delay. Exits 1 on an invalid file.
-- Service file: `ExecStart=%h/.local/bin/headroom daemon`, `ExecStopPost=%h/.local/bin/headroom daemon --thaw-all`, `Restart=always`, `RestartSec=2`, `WantedBy=default.target`.
-- README: what it does, install, the hook entry (matcher `Bash`, command `headroom hook`, timeout 330), how to turn off dry-run, how to remove it.
+- `agent-headroom status`: first line is `DRY RUN: nothing is capped, paused or stopped` when it applies. Then state, memory, swap, temperature, skipped rules, jobs (label, class, used and cap memory, running or frozen) and the last 10 events. If the daemon is not running, say so and exit 1.
+- `agent-headroom config check`: works without the daemon. Prints errors, the final rules, and the state that applies now without the `for_seconds` delay. Exits 1 on an invalid file.
+- Service file: `ExecStart=%h/.local/bin/agent-headroom daemon`, `ExecStopPost=%h/.local/bin/agent-headroom daemon --thaw-all`, `Restart=always`, `RestartSec=2`, `WantedBy=default.target`.
+- README: what it does, install, the hook entry (matcher `Bash`, command `agent-headroom hook`, timeout 330), how to turn off dry-run, how to remove it.
 
 - [ ] **Step 1: Write the failing tests:** `status_shows_dry_run_first`, `status_lists_skipped_rules`, `check_reports_invalid_file` (exit code 1), `check_prints_final_rules` (strict profile shows `under 6.0 GB`).
 - [ ] **Step 2: Run** `cargo test -j 2 -- --test-threads=2`. Expected: compile error.
 - [ ] **Step 3: Implement**, and write the service file and README.
 - [ ] **Step 4: Run again.** Expected: all pass.
 - [ ] **Step 5: Real check, in dry-run mode, without installing.** Run `cargo run --release -- daemon` in one terminal for 5 minutes. Then check:
-  - `headroom status` shows running Gradle or test jobs, and no MCP server and no `claude`.
+  - `agent-headroom status` shows running Gradle or test jobs, and no MCP server and no `claude`.
   - `ps -o rss,cputime -p <pid>` shows under 15 MB, and under 3 s of CPU time.
-  - `echo '{"tool_name":"Bash","tool_input":{"command":"./gradlew build"}}' | headroom hook` prints nothing.
+  - `echo '{"tool_name":"Bash","tool_input":{"command":"./gradlew build"}}' | agent-headroom hook` prints nothing.
 - [ ] **Step 6: Commit** `feat: add status, config check and install files`
 
 ---

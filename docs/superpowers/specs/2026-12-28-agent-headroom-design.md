@@ -1,4 +1,4 @@
-# headroom: design
+# agent-headroom: design
 
 Status: approved on 2026-12-28. Release 1 is Linux only.
 
@@ -68,15 +68,15 @@ agent wants to run a command
    service watches; pauses or stops jobs if memory gets low
 ```
 
-One binary, `headroom`, with four commands:
+One binary, `agent-headroom`, with four commands:
 
 | Command | Purpose |
 |---|---|
-| `headroom daemon` | The service. Runs as a systemd user service with `Restart=always` |
-| `headroom hook` | Called by Claude Code before each Bash command (`PreToolUse`) |
-| `headroom status` | Shows machine state, guarded jobs and recent events |
-| `headroom log` | Shows the last 1000 events in plain words, grouped by day |
-| `headroom config check` | Validates the config, prints the final rules and the current state |
+| `agent-headroom daemon` | The service. Runs as a systemd user service with `Restart=always` |
+| `agent-headroom hook` | Called by Claude Code before each Bash command (`PreToolUse`) |
+| `agent-headroom status` | Shows machine state, guarded jobs and recent events |
+| `agent-headroom log` | Shows the last 1000 events in plain words, grouped by day |
+| `agent-headroom config check` | Validates the config, prints the final rules and the current state |
 
 ### Platforms
 
@@ -102,7 +102,7 @@ Each platform layer provides five things:
 
 macOS and Windows entries come from general knowledge of these systems. Each needs a small test before its layer is built.
 
-If a platform cannot read a value, rules that use it are skipped. `headroom config check` and `headroom status` say which rules are skipped, so the user never believes a limit is active when it is not.
+If a platform cannot read a value, rules that use it are skipped. `agent-headroom config check` and `agent-headroom status` say which rules are skipped, so the user never believes a limit is active when it is not.
 
 macOS gives weaker protection than Linux: a job that grows very fast can fill memory between two scans.
 
@@ -187,7 +187,7 @@ The hook also checks `docker run`, `docker build` and `docker compose up` as `he
 
 ### Capping a job
 
-The service puts a guarded process and its children into a new systemd scope, using `StartTransientUnit` with the existing process ids. All scopes are in `headroom.slice`.
+The service puts a guarded process and its children into a new systemd scope, using `StartTransientUnit` with the existing process ids. All scopes are in `agentheadroom.slice` (no dash, because systemd would put `agent-headroom.slice` inside `agent.slice`).
 
 | Limit | Default |
 |---|---|
@@ -218,11 +218,11 @@ The conditions below are the `balanced` profile, which is the default. The user 
 - Swap alone never triggers an action in the built-in profiles. On this machine swap was 98% full while 17 GB of memory was still available, which is not an emergency.
 - The built-in Pause rules do not use swap. With swap always full, such a rule paused builds at 8 GB available, and the 10-minute limit would then have stopped them.
 - Swap limits stay below 90%, the `systemd-oomd` swap limit on this machine.
-- If the service restarts, it finds existing scopes in `headroom.slice` and thaws any that should not be frozen. `ExecStopPost` thaws all of them.
+- If the service restarts, it finds existing scopes in `agentheadroom.slice` and thaws any that should not be frozen. `ExecStopPost` thaws all of them.
 
 ### Defining states
 
-The user can choose a profile, write detailed rules, or combine both. Everything is in `~/.config/headroom/config.toml`.
+The user can choose a profile, write detailed rules, or combine both. Everything is in `~/.config/agent-headroom/config.toml`.
 
 **Simple: choose a profile.** One line is enough. The two times are optional:
 
@@ -283,12 +283,12 @@ The states and their actions are fixed: `hold`, `pause` and `stop`. If several s
 
 If `stop` is off, frozen jobs stay frozen until memory recovers or the user acts.
 
-**Checking the result.** `headroom config check` validates the file, prints the final rules and shows which state applies now. The service uses an edited file within about 2 seconds, without a restart.
+**Checking the result.** `agent-headroom config check` validates the file, prints the final rules and shows which state applies now. The service uses an edited file within about 2 seconds, without a restart.
 
 ### Configuration and log
 
-- `~/.config/headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid at startup, the service reports it and uses defaults. After an invalid edit, it keeps the last valid settings.
-- `~/.local/state/headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. When a job is stopped or loses a process at its limit, the agent that started it is told once, through the hook: after its failed command, or at its next Bash command. Other sessions are told about a shared Gradle daemon when one of their commands fails. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
+- `~/.config/agent-headroom/config.toml` (Linux path, other platforms use their usual config folder): profile, state rules, classes and command rules. A missing file means defaults. If the file is invalid at startup, the service reports it and uses defaults. After an invalid edit, it keeps the last valid settings.
+- `~/.local/state/agent-headroom/events.jsonl`: one line per hold, refusal, cap, pause, resume, stop and kernel kill, with memory, swap, temperature and the affected job. Rotated at 5 MB. When a job is stopped or loses a process at its limit, the agent that started it is told once, through the hook: after its failed command, or at its next Bash command. Other sessions are told about a shared Gradle daemon when one of their commands fails. Command lines are cut to the program name and first argument. Short options, URLs and text after `=` are left out, because they can hold secrets.
 - When a Claude process group disappears, the service logs the last known machine state.
 
 ### Rust
@@ -343,4 +343,4 @@ Module layout, socket message format, exact text of messages, and log rotation d
 
 ## Location
 
-Proposed repository: `~/dev/personal/headroom`. Installing the service and adding the hook to `~/.claude/settings.json` are separate steps that need the user's approval.
+Proposed repository: `~/dev/personal/agent-headroom`. Installing the service and adding the hook to `~/.claude/settings.json` are separate steps that need the user's approval.

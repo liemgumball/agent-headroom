@@ -1,0 +1,12 @@
+[Unit]
+Description=agent-headroom: keeps Claude alive when agent jobs use too much memory
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/agent-headroom daemon
+ExecStopPost=%h/.local/bin/agent-headroom daemon --thaw-all
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

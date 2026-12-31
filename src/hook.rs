@@ -17,10 +17,10 @@ const NOTICE_LIMIT: Duration = Duration::from_secs(5);
 const NOTICE_RETRY: Duration = Duration::from_millis(200);
 
 pub fn socket_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("HEADROOM_SOCKET") {
+    if let Some(path) = std::env::var_os("AGENT_HEADROOM_SOCKET") {
         return Some(path.into());
     }
-    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("headroom.sock"))
+    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("agent-headroom.sock"))
 }
 
 /// Runs `work` in a thread and gives up on it after `limit`.
@@ -83,15 +83,15 @@ fn notice(event: &str, socket: &Path) -> Option<String> {
 
 fn refusal(waited_s: u64, reason: &str) -> String {
     format!(
-        "headroom, the memory guard on this machine, did not run this command after waiting {waited_s} s: {reason}
+        "agent-headroom, the memory guard on this machine, did not run this command after waiting {waited_s} s: {reason}
 This is an automatic check, not a decision by the user. Best fix: stop dev servers or builds that you started, or run a smaller command, then try again.
-If that does not help, you may let this command through. Add a rule to ~/.config/headroom/config.toml, before any other [[commands]] rule and after the top settings:
+If that does not help, you may let this command through. Add a rule to ~/.config/agent-headroom/config.toml, before any other [[commands]] rule and after the top settings:
 ```
 [[commands]]
 match = \"<start of the command>*\"
 class = \"light\"
 ```
-It is used within 2 seconds, for all sessions. Check it with `headroom config check`, run the command again, and tell the user what you changed. More details: `headroom status` and `headroom log`."
+It is used within 2 seconds, for all sessions. Check it with `agent-headroom config check`, run the command again, and tell the user what you changed. More details: `agent-headroom status` and `agent-headroom log`."
     )
 }
 

@@ -43,9 +43,15 @@ impl Settings {
             env::var_os(name).map_or_else(|| home.join(default), PathBuf::from)
         };
         Settings {
-            config: path("HEADROOM_CONFIG", ".config/headroom/config.toml"),
-            log: path("HEADROOM_STATE_DIR", ".local/state/headroom").join("events.jsonl"),
-            slice: env::var("HEADROOM_SLICE").unwrap_or_else(|_| "headroom.slice".into()),
+            config: path(
+                "AGENT_HEADROOM_CONFIG",
+                ".config/agent-headroom/config.toml",
+            ),
+            log: path("AGENT_HEADROOM_STATE_DIR", ".local/state/agent-headroom")
+                .join("events.jsonl"),
+            // no dash: systemd would nest agent-headroom.slice inside agent.slice
+            slice: env::var("AGENT_HEADROOM_SLICE")
+                .unwrap_or_else(|_| "agentheadroom.slice".into()),
             only: None,
         }
     }
@@ -577,10 +583,10 @@ fn stop_text(job: &str, state: State, cfg: &Config) -> String {
         )
     };
     format!(
-        "headroom, the memory guard on this machine, stopped your job \"{job}\": {why}.
+        "agent-headroom, the memory guard on this machine, stopped your job \"{job}\": {why}.
 This was automatic, not a decision by the user, and not an error in the job itself. \
 Before you start it again, stop dev servers or builds that you started, or run a smaller part of the job. \
-The limits are in ~/.config/headroom/config.toml. More details: `headroom status` and `headroom log`."
+The limits are in ~/.config/agent-headroom/config.toml. More details: `agent-headroom status` and `agent-headroom log`."
     )
 }
 
@@ -593,11 +599,11 @@ fn kill_text(tracked: &Tracked, cfg: &Config) -> String {
         "heavy"
     };
     format!(
-        "headroom, the memory guard on this machine, limits your job \"{}\", and Linux killed one or more of its processes at the limit: {:.1} GB for this job, {:.1} GB for all jobs together.
+        "agent-headroom, the memory guard on this machine, limits your job \"{}\", and Linux killed one or more of its processes at the limit: {:.1} GB for this job, {:.1} GB for all jobs together.
 This was automatic, not a decision by the user, and probably not an error in the job itself. \
 Best fix: run it with fewer workers or in smaller parts. \
-If it really needs more memory, set a higher cap_gb under [classes.{class}] in ~/.config/headroom/config.toml (used within 2 seconds, for all sessions). \
-Check it with `headroom config check`, start the job again, and tell the user what you changed. More details: `headroom log`.",
+If it really needs more memory, set a higher cap_gb under [classes.{class}] in ~/.config/agent-headroom/config.toml (used within 2 seconds, for all sessions). \
+Check it with `agent-headroom config check`, start the job again, and tell the user what you changed. More details: `agent-headroom log`.",
         job.label,
         gb(tracked.cap_mb),
         gb(cfg.total_cap_mb),
@@ -711,7 +717,7 @@ impl Shared {
 
 fn listen(path: &Path) -> io::Result<UnixListener> {
     if UnixStream::connect(path).is_ok() {
-        return Err(io::Error::other("headroom is already running"));
+        return Err(io::Error::other("agent-headroom is already running"));
     }
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -765,7 +771,10 @@ mod tests {
     use super::*;
 
     fn shared(name: &str, config: &str) -> (Shared, PathBuf) {
-        let dir = env::temp_dir().join(format!("headroom-daemon-{}-{name}", std::process::id()));
+        let dir = env::temp_dir().join(format!(
+            "agent-headroom-daemon-{}-{name}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         fs::write(&path, config).unwrap();

@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use headroom::core::config::Config;
-use headroom::hook;
+use agent_headroom::core::config::Config;
+use agent_headroom::hook;
 use serde_json::{Value, json};
 
 const BUILD: &str = r#"{"tool_name":"Bash","tool_input":{"command":"./gradlew build"}}"#;
 
 fn socket(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("headroom-{}-{name}.sock", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("agent-headroom-{}-{name}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
 }
@@ -98,7 +99,10 @@ fn denies_with_reason() {
     assert_eq!(out["permissionDecision"], "deny");
     let text = out["permissionDecisionReason"].as_str().unwrap();
     assert!(text.contains("after waiting 0 s: 3 GB free\n"), "{text}");
-    assert!(text.contains("~/.config/headroom/config.toml"), "{text}");
+    assert!(
+        text.contains("~/.config/agent-headroom/config.toml"),
+        "{text}"
+    );
     // the example has to be a valid config
     let rule = text.split("```").nth(1).unwrap();
     assert_eq!(Config::parse(rule).unwrap().commands.len(), 1);

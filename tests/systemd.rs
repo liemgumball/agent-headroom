@@ -8,14 +8,14 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use headroom::core::classify::Verdict;
-use headroom::core::config::Class;
-use headroom::core::jobs::NewJob;
-use headroom::daemon::{Daemon, Settings};
-use headroom::linux::proc::read_stat;
-use headroom::linux::systemd::{ScopeInfo, Systemd};
+use agent_headroom::core::classify::Verdict;
+use agent_headroom::core::config::Class;
+use agent_headroom::core::jobs::NewJob;
+use agent_headroom::daemon::{Daemon, Settings};
+use agent_headroom::linux::proc::read_stat;
+use agent_headroom::linux::systemd::{ScopeInfo, Systemd};
 
-const SLICE: &str = "headroomtest.slice";
+const SLICE: &str = "agentheadroomtest.slice";
 
 struct Killed(Child);
 
@@ -30,7 +30,7 @@ fn start(program: &str, args: &[&str]) -> Killed {
     Killed(
         Command::new(program)
             .args(args)
-            // a running headroom service must not take the process
+            // a running agent-headroom service must not take the process
             .env_remove("CLAUDECODE")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -140,7 +140,10 @@ fn release_moves_the_job_out_of_the_slice() {
     let scope = systemd.cap(&job(child.0.id(), 200)).unwrap();
     systemd.release(&scope).unwrap();
     let now = cgroup(child.0.id());
-    assert!(now.contains("app.slice/headroomtest-released-"), "{now}");
+    assert!(
+        now.contains("app.slice/agentheadroomtest-released-"),
+        "{now}"
+    );
     let path = format!(
         "/sys/fs/cgroup{}/memory.max",
         now.trim().trim_start_matches("0::")
@@ -172,7 +175,7 @@ fn job_that_ends_during_the_move_leaves_no_scope() {
                 "list-units",
                 "--all",
                 "--no-legend",
-                "headroomtest-heavy-*",
+                "agentheadroomtest-heavy-*",
             ])
             .output()
             .unwrap();
@@ -188,7 +191,8 @@ struct Live {
 
 impl Live {
     fn new(name: &str, config: &str, pids: &[u32]) -> Live {
-        let dir = std::env::temp_dir().join(format!("headroom-live-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-headroom-live-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("config.toml"), config).unwrap();
         let daemon = Daemon::new(Settings {

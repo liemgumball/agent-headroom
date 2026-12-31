@@ -4,12 +4,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, fs};
 
-use headroom::daemon::{self, Settings};
-use headroom::linux::proc::Machine;
-use headroom::{hook, status};
+use agent_headroom::daemon::{self, Settings};
+use agent_headroom::linux::proc::Machine;
+use agent_headroom::{hook, status};
 use serde_json::json;
 
-const USAGE: &str = "usage: headroom daemon | hook | status | log | config check";
+const USAGE: &str = "usage: agent-headroom daemon | hook | status | log | config check";
 const EVENTS_SHOWN: usize = 1000;
 
 fn main() -> ExitCode {
@@ -61,7 +61,7 @@ fn run_hook() {
 fn show_status() -> Result<(), String> {
     let socket = hook::socket_path().ok_or("XDG_RUNTIME_DIR is not set")?;
     let answer = hook::request(&socket, &json!({"op": "status"}))
-        .map_err(|e| format!("headroom is not running: {e}"))?;
+        .map_err(|e| format!("agent-headroom is not running: {e}"))?;
     println!("{}", status::render(&answer, &read_events(), use_color()));
     Ok(())
 }
@@ -84,7 +84,7 @@ fn show_log() {
     } else {
         lines.join("\n")
     };
-    // `headroom log | head` closes the pipe early
+    // `agent-headroom log | head` closes the pipe early
     let _ = writeln!(io::stdout(), "{text}");
 }
 
