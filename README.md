@@ -4,7 +4,7 @@ Keeps Claude Code and Claude Desktop alive during long runs. When a job started 
 
 **Early version.** It has only run on one laptop so far (Ubuntu 26.04, 48 GB of memory). Start with the dry run.
 
-Linux only for now. It needs systemd and cgroup v2, and a recent stable Rust to build. This is an independent project, not made or supported by Anthropic.
+Linux only for now. It needs systemd and cgroup v2. This is an independent project, not made or supported by Anthropic.
 
 ## How it works
 
@@ -15,13 +15,23 @@ It never touches Claude, MCP servers, or programs that an agent did not start.
 
 ## Install
 
+Download the latest release (64-bit Intel and AMD only):
+
 ```bash
-cargo build --release -j 2
+curl -fL https://github.com/liemgumball/agent-headroom/releases/latest/download/agent-headroom-x86_64-linux.tar.gz | tar -xz
 ```
 
 ```bash
-install -D target/release/agent-headroom ~/.local/bin/agent-headroom && install -Dm644 packaging/agent-headroom.service ~/.config/systemd/user/agent-headroom.service
+install -D agent-headroom/agent-headroom ~/.local/bin/agent-headroom && install -Dm644 agent-headroom/agent-headroom.service ~/.config/systemd/user/agent-headroom.service
 ```
+
+Or build it from a clone of this repository, with a recent stable Rust:
+
+```bash
+cargo build --release -j 2 && install -D target/release/agent-headroom ~/.local/bin/agent-headroom && install -Dm644 packaging/agent-headroom.service ~/.config/systemd/user/agent-headroom.service
+```
+
+Start the service:
 
 ```bash
 systemctl --user daemon-reload && systemctl --user enable --now agent-headroom

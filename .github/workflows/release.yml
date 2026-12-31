@@ -1,0 +1,30 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+env:
+  TARGET: x86_64-unknown-linux-musl
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable && rustup target add $TARGET
+      - run: cargo test --locked --target $TARGET
+      - run: cargo build --release --locked --target $TARGET
+      - name: Pack
+        run: |
+          mkdir agent-headroom
+          cp target/$TARGET/release/agent-headroom packaging/agent-headroom.service README.md LICENSE-MIT LICENSE-APACHE agent-headroom/
+          tail -n +1 ~/.cargo/registry/src/*/*/LICENSE* > agent-headroom/THIRD-PARTY-LICENSES
+          tar -czf agent-headroom-x86_64-linux.tar.gz agent-headroom
+          sha256sum agent-headroom-x86_64-linux.tar.gz > agent-headroom-x86_64-linux.tar.gz.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" agent-headroom-x86_64-linux.tar.gz*
+          --verify-tag --title "agent-headroom $GITHUB_REF_NAME"
+          --notes "Early version, for 64-bit Intel and AMD Linux with systemd. It starts in dry-run mode. Install steps: https://github.com/$GITHUB_REPOSITORY#install"
